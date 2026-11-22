@@ -56,6 +56,8 @@ dlldata.c
 
 # Benchmark Results
 BenchmarkDotNet.Artifacts/
+examples-output/
+examples/**/examples-output/
 
 # .NET Core
 project.lock.json
@@ -420,6 +422,12 @@ graphify-out/cache/
 graphify-out/converted/
 graphify-out/converted/*
 
+# Release documentation
+!docs/Release/
+docs/Release/*
+!docs/Release/RELEASE_NOTES_26.9.md
+!docs/Release/RELEASE_NOTES_26.11.md
+
 # Language Server cache files
 *.lscache
 
@@ -429,3 +437,10 @@ graphify-out/cost.json
 graphify-out/.graphify_analysis.json
 graphify-out/.graphify_labels.json
 graphify-out/cache/
+# Documentation build output (generated; publish as pipeline artifacts, do not commit)
+**/docfx_project/api/
+**/docfx_project/_site/
+**/docfx_project/obj/
+**/docfx_project/bin/
+**/docfx_project/.manifest
+**/docfx_project/docfx.log
