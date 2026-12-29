@@ -55,10 +55,18 @@ namespace DRIT.Drawing.Vector.Svg
     /// Internal parsing context that maintains the state stack, defs table,
     /// and the recording graphics surface.
     /// </summary>
+    // a <mask> as the brush that a layer is masked with
+    internal sealed class SvgMaskDef
+    {
+        internal SvgMaskDef(Brush? brush) => Brush = brush;
+
+        internal Brush? Brush { get; }
+    }
+
     internal sealed class SvgReadContext : IDisposable
     {
         public VectorScene Scene { get; } = new VectorScene();
-        public Dictionary<string, object> Defs { get; } = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, object> Defs { get; }
         public SvgStyle CurrentStyle { get; private set; } = new SvgStyle();
 
         private RecordingGraphics? _graphics;
@@ -66,6 +74,17 @@ namespace DRIT.Drawing.Vector.Svg
             = new Stack<(SvgStyle, GraphicsState?)>();
 
         private bool _disposed;
+
+        public SvgReadContext()
+        {
+            Defs = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // the content of a pattern is read into a scene of its own, with the defs of the document
+        private SvgReadContext(Dictionary<string, object> defs)
+        {
+            Defs = defs;
+        }
 
         // ── Top-level parse ────────────────────────────────────────────────────
 
@@ -164,6 +183,10 @@ namespace DRIT.Drawing.Vector.Svg
                     PushGroup(reader, attrs, style, savedStyle);
                     break;
 
+                case "svg":
+                    ReadNestedSvg(reader, attrs, style, savedStyle);
+                    break;
+
                 case "defs":
                     ReadDefs(reader);
                     CurrentStyle = savedStyle;
@@ -211,8 +234,12 @@ namespace DRIT.Drawing.Vector.Svg
                 case "title":
                 case "desc":
                 case "metadata":
-                case "symbol":
                 case "mask":
+                    ReadMaskDef(reader);
+                    CurrentStyle = savedStyle;
+                    break;
+
+                case "symbol":
                     // Skip non-rendering elements
                     SkipChildren(reader);
                     CurrentStyle = savedStyle;
@@ -248,6 +275,34 @@ namespace DRIT.Drawing.Vector.Svg
 
             // Apply clip-path
             ApplyClipPath(style.ClipPath);
+            style.ClipPath = "none"; // clip-path is not inherited: the children are inside the clip already, and under their own transform it would be applied again, moved
+
+            // The opacity of a group and its mask apply to the group as one object (a layer), not to each of its children: they are not inherited.
+            bool layer = false;
+            float groupOpacity = SvgStyleParser.ParseFloat(style.Opacity, 1f);
+            string? maskRef = GetValue(attrs, "mask");
+            Brush? maskBrush = null;
+            if (!string.IsNullOrWhiteSpace(maskRef))
+            {
+                string maskId = maskRef.Trim();
+                if (maskId.StartsWith("url(", StringComparison.OrdinalIgnoreCase))
+                {
+                    maskId = maskId.Substring(4).TrimEnd(')').Trim().Trim('\'', '"').TrimStart('#');
+                }
+
+                if (Defs.TryGetValue(maskId, out var maskDef) && maskDef is SvgMaskDef mask)
+                {
+                    maskBrush = mask.Brush;
+                }
+            }
+
+            if (groupOpacity < 1f || maskBrush != null)
+            {
+                var options = new LayerOptions { Opacity = groupOpacity, OpacityMask = maskBrush };
+                _graphics.BeginLayer(options);
+                layer = true;
+                style.Opacity = "1";
+            }
 
             _stateStack.Push((savedStyle, state));
 
@@ -257,10 +312,53 @@ namespace DRIT.Drawing.Vector.Svg
                 ReadChildren(reader);
             }
 
+            if (layer)
+            {
+                _graphics.EndLayer();
+            }
+
             // Pop: restore state
             _stateStack.Pop();
             CurrentStyle = savedStyle;
             _graphics.Restore(state!);
+        }
+
+        // A nested <svg> is a viewport: it moves its content to x and y, clips it to its width and height, and maps its viewBox to that box.
+        private void ReadNestedSvg(XmlReader reader, Dictionary<string, string> attrs, SvgStyle style, SvgStyle savedStyle)
+        {
+            GraphicsState state = _graphics!.Save();
+            CurrentStyle = style;
+
+            float x = SvgStyleParser.ParseFloat(GetValue(attrs, "x"), 0f), y = SvgStyleParser.ParseFloat(GetValue(attrs, "y"), 0f);
+            float width = SvgStyleParser.ParseFloat(GetValue(attrs, "width"), 0f), height = SvgStyleParser.ParseFloat(GetValue(attrs, "height"), 0f);
+            _graphics.TranslateTransform(x, y, MatrixOrder.Prepend);
+            if (width > 0f && height > 0f)
+                _graphics.SetClip(new RectangleF(0f, 0f, width, height), CombineMode.Intersect);
+
+            if (TryParseViewBox(GetValue(attrs, "viewBox"), out RectangleF box) && width > 0f && height > 0f)
+            {
+                _graphics.ScaleTransform(width / box.Width, height / box.Height, MatrixOrder.Prepend);
+                _graphics.TranslateTransform(-box.X, -box.Y, MatrixOrder.Prepend);
+            }
+
+            _stateStack.Push((savedStyle, state));
+            if (!reader.IsEmptyElement)
+                ReadChildren(reader);
+            _stateStack.Pop();
+            CurrentStyle = savedStyle;
+            _graphics.Restore(state);
+        }
+
+        private static bool TryParseViewBox(string? text, out RectangleF box)
+        {
+            box = RectangleF.Empty;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var parts = text!.Split(new[] { ' ', ',', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4) return false;
+            float w = SvgStyleParser.ParseFloat(parts[2], 0f), h = SvgStyleParser.ParseFloat(parts[3], 0f);
+            if (!(w > 0f) || !(h > 0f)) return false;
+            box = new RectangleF(SvgStyleParser.ParseFloat(parts[0], 0f), SvgStyleParser.ParseFloat(parts[1], 0f), w, h);
+            return true;
         }
 
         // ── <defs> ────────────────────────────────────────────────────────────
@@ -286,6 +384,9 @@ namespace DRIT.Drawing.Vector.Svg
                     case "clipPath":
                         ReadClipPathDef(reader);
                         break;
+                    case "pattern":
+                        ReadPatternDef(reader);
+                        break;
                     default:
                         // Store other defs (shapes for <use>) by id
                         string? id = reader.GetAttribute("id");
@@ -302,11 +403,215 @@ namespace DRIT.Drawing.Vector.Svg
             }
         }
 
+        // A <pattern> that holds one <image> that fills its tile (what the writer makes for an image texture brush) is a texture brush. A pattern with anything
+        // else in it (shapes, text, several images, an image that does not fill the tile) is a scene that is tiled: it is read into a scene of its own.
+        private void ReadPatternDef(XmlReader reader)
+        {
+            string? id = reader.GetAttribute("id");
+            float tileWidth = SvgStyleParser.ParseFloat(reader.GetAttribute("width"), 0f);
+            float tileHeight = SvgStyleParser.ParseFloat(reader.GetAttribute("height"), 0f);
+            float originX = SvgStyleParser.ParseFloat(reader.GetAttribute("x"), 0f);
+            float originY = SvgStyleParser.ParseFloat(reader.GetAttribute("y"), 0f);
+            string? transformText = reader.GetAttribute("patternTransform");
+            string? viewBoxText = reader.GetAttribute("viewBox");
+            if (reader.IsEmptyElement)
+            {
+                return;
+            }
+
+            System.Xml.Linq.XElement element;
+            using (var subtree = reader.ReadSubtree())
+            {
+                element = System.Xml.Linq.XElement.Load(subtree);
+            }
+
+            if (string.IsNullOrEmpty(id) || !(tileWidth > 0f) || !(tileHeight > 0f))
+            {
+                return;
+            }
+
+            var matrix = string.IsNullOrWhiteSpace(transformText) ? new Matrix() : SvgTransformParser.Parse(transformText!);
+            var children = new List<System.Xml.Linq.XElement>(element.Elements());
+            if (children.Count == 1 && children[0].Name.LocalName == "image" && viewBoxText == null)
+            {
+                DRIT.Drawing.Imaging.Image? image = null;
+                RectangleF rect = RectangleF.Empty;
+                using (var childReader = children[0].CreateReader())
+                {
+                    childReader.Read();
+                    var read = SvgImageReader.ReadImage(SvgStyleParser.ApplyAttributes(childReader, new SvgStyle()));
+                    if (read != null && read.Value.Image != null)
+                    {
+                        image = read.Value.Image;
+                        rect = read.Value.DestRect;
+                    }
+                }
+
+                const float Tolerance = 0.01f;
+                bool fills = image != null && image.Width > 0 && image.Height > 0
+                    && Math.Abs(rect.X) < Tolerance && Math.Abs(rect.Y) < Tolerance
+                    && Math.Abs(rect.Width - tileWidth) < Tolerance && Math.Abs(rect.Height - tileHeight) < Tolerance;
+                if (fills && originX == 0f && originY == 0f)
+                {
+                    Defs[id!] = new SvgPatternDef(image!, rect, tileWidth, tileHeight, matrix);
+                    return;
+                }
+
+                image?.Dispose();
+            }
+
+            if (children.Count == 0)
+            {
+                return;
+            }
+
+            // The content is in the units of the viewBox (the tile when there is none); the scene is that box moved to the origin, and the brush scales it to the tile.
+            if (!TryParseViewBox(viewBoxText, out RectangleF box))
+            {
+                box = new RectangleF(0f, 0f, tileWidth, tileHeight);
+            }
+
+            int sceneWidth = (int)Math.Max(1.0, Math.Min(16384.0, Math.Ceiling(box.Width)));
+            int sceneHeight = (int)Math.Max(1.0, Math.Min(16384.0, Math.Ceiling(box.Height)));
+            var nested = new SvgReadContext(Defs);
+            nested.BeginScene(sceneWidth, sceneHeight, -box.X, -box.Y);
+            using (var contentReader = element.CreateReader())
+            {
+                contentReader.Read();
+                nested.ReadChildren(contentReader);
+            }
+
+            var brushSpace = new Matrix();
+            brushSpace.Scale(tileWidth / box.Width, tileHeight / box.Height);
+            brushSpace.Translate(originX, originY, MatrixOrder.Append);
+            brushSpace.Multiply(matrix, MatrixOrder.Append);
+            Defs[id!] = new SvgScenePatternDef(new DRIT.Drawing.Imaging.SvgImage(nested.Scene), new RectangleF(0f, 0f, box.Width, box.Height), brushSpace);
+        }
+
+        private void BeginScene(int width, int height, float dx, float dy)
+        {
+            Scene.Width = width;
+            Scene.Height = height;
+            _graphics = new RecordingGraphics(Scene, width, height);
+            CurrentStyle = new SvgStyle();
+            if (dx != 0f || dy != 0f)
+            {
+                _graphics.TranslateTransform(dx, dy, MatrixOrder.Prepend);
+            }
+        }
+
         private void ReadGradientDef(XmlReader reader, bool isRadial)
         {
             var gd = SvgBrushReader.ReadGradient(reader, isRadial);
             if (!string.IsNullOrEmpty(gd.Id))
                 Defs[gd.Id] = gd;
+        }
+
+        // A <mask>: the brush of the first shape in it (a layer's mask is a brush; the shape that carries it is taken to cover the page), in the coordinates of the
+        // group that uses the mask, so a transform on the shape or on groups around it becomes a transform of the brush.
+        private void ReadMaskDef(XmlReader reader)
+        {
+            string? id = reader.GetAttribute("id");
+            if (reader.IsEmptyElement)
+            {
+                return;
+            }
+
+            Brush? brush = null;
+            int depth = reader.Depth;
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.EndElement && reader.Depth <= depth) break;
+                if (reader.NodeType != XmlNodeType.Element || brush != null) continue;
+
+                var style = new SvgStyle();
+                var attrs = SvgStyleParser.ApplyAttributes(reader, style);
+                string name = reader.LocalName;
+                bool empty = reader.IsEmptyElement;
+                if (name == "g")
+                {
+                    // a group around the shape: its transform is part of the brush's coordinate system
+                    string? gt = GetValue(attrs, "transform");
+                    var shape = ReadFirstMaskShape(reader, gt);
+                    if (shape != null) brush = shape;
+                    if (!empty) { /* the end element of the group is consumed by ReadFirstMaskShape */ }
+                    continue;
+                }
+
+                brush = MaskBrushOf(name, attrs, style, null);
+                SkipChildren(reader);
+            }
+
+            if (!string.IsNullOrEmpty(id))
+                Defs[id] = new SvgMaskDef(brush);
+        }
+
+        private Brush? ReadFirstMaskShape(XmlReader reader, string? outerTransform)
+        {
+            if (reader.IsEmptyElement) return null;
+            Brush? brush = null;
+            int depth = reader.Depth;
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.EndElement && reader.Depth <= depth) break;
+                if (reader.NodeType != XmlNodeType.Element || brush != null) continue;
+                var style = new SvgStyle();
+                var attrs = SvgStyleParser.ApplyAttributes(reader, style);
+                string name = reader.LocalName;
+                if (name == "g")
+                {
+                    brush = ReadFirstMaskShape(reader, Combine(outerTransform, GetValue(attrs, "transform")));
+                    continue;
+                }
+
+                brush = MaskBrushOf(name, attrs, style, outerTransform);
+                SkipChildren(reader);
+            }
+
+            return brush;
+        }
+
+        private static string? Combine(string? outer, string? inner)
+        {
+            if (string.IsNullOrWhiteSpace(outer)) return inner;
+            if (string.IsNullOrWhiteSpace(inner)) return outer;
+            return outer + " " + inner;
+        }
+
+        private Brush? MaskBrushOf(string element, Dictionary<string, string> attrs, SvgStyle style, string? outerTransform)
+        {
+            switch (element)
+            {
+                case "rect":
+                case "circle":
+                case "ellipse":
+                case "line":
+                case "polyline":
+                case "polygon":
+                case "path":
+                    break;
+                default:
+                    return null;
+            }
+
+            if (!style.HasFill) return null;
+            Brush? brush = SvgBrushReader.ResolveBrush(style.Fill, Defs);
+            brush = SvgBrushReader.ApplyOpacity(brush, SvgStyleParser.ParseFloat(style.FillOpacity, 1f));
+            if (brush == null) return null;
+
+            string? transform = Combine(outerTransform, GetValue(attrs, "transform"));
+            if (!string.IsNullOrWhiteSpace(transform))
+            {
+                using var m = SvgTransformParser.Parse(transform);
+                switch (brush)
+                {
+                    case LinearGradientBrush linear: linear.MultiplyTransform(m, MatrixOrder.Append); break;
+                    case RadialGradientBrush radial: radial.MultiplyTransform(m, MatrixOrder.Append); break;
+                    case TextureBrush texture: texture.MultiplyTransform(m, MatrixOrder.Append); break;
+                }
+            }
+
+            return brush;
         }
 
         private void ReadClipPathDef(XmlReader reader)
@@ -315,6 +620,8 @@ namespace DRIT.Drawing.Vector.Svg
             var clipPath = SvgClipReader.ReadClipPath(reader);
             if (!string.IsNullOrEmpty(id))
                 Defs[id] = clipPath;
+            else
+                clipPath.Region.Dispose();
         }
 
         // ── <use> ──────────────────────────────────────────────────────────────
@@ -383,10 +690,51 @@ namespace DRIT.Drawing.Vector.Svg
             GraphicsPath? path = SvgShapeReader.ReadShape(name, attrs, style);
             if (path == null || path.PointCount == 0) return;
 
-            DrawShape(path, style);
+            // the transform attribute of the shape itself (groups, <use> and <image> have their own handling)
+            string? transform = GetValue(attrs, "transform");
+            if (string.IsNullOrWhiteSpace(transform))
+            {
+                DrawShape(path, style);
+                return;
+            }
+
+            var state = _graphics!.Save();
+            try
+            {
+                using var m = SvgTransformParser.Parse(transform);
+                _graphics.MultiplyTransform(m, MatrixOrder.Prepend);
+                DrawShape(path, style);
+            }
+            finally
+            {
+                _graphics.Restore(state);
+            }
         }
 
         private void DrawShape(GraphicsPath path, SvgStyle style)
+        {
+            // shape-rendering="crispEdges" is aliased edges: the shape is drawn with SmoothingMode.None, and the mode comes back afterwards
+            GraphicsState? smoothingState = null;
+            if (style.IsCrisp)
+            {
+                smoothingState = _graphics!.Save();
+                _graphics.SmoothingMode = SmoothingMode.None;
+            }
+
+            try
+            {
+                DrawShapeContent(path, style);
+            }
+            finally
+            {
+                if (smoothingState != null)
+                {
+                    _graphics!.Restore(smoothingState);
+                }
+            }
+        }
+
+        private void DrawShapeContent(GraphicsPath path, SvgStyle style)
         {
             float fillOpacity = SvgStyleParser.ParseFloat(style.FillOpacity, 1f) *
                                 SvgStyleParser.ParseFloat(style.Opacity, 1f);
@@ -462,7 +810,7 @@ namespace DRIT.Drawing.Vector.Svg
                     if (!allZero)
                     {
                         pen.DashStyle = DashStyle.Custom;
-                        pen.DashPattern = pattern;
+                        pen.SetDashPatternCore(pattern);
                     }
                 }
             }
@@ -526,10 +874,11 @@ namespace DRIT.Drawing.Vector.Svg
             var result = textReader.ReadText(reader, style);
             if (result == null) return;
 
-            var (text, font, brush, layoutRect, format) = result.Value;
+            var (text, font, brush, layoutRect, format, advances) = result.Value;
             if (brush != null)
             {
-                _graphics!.DrawString(text, font, brush, layoutRect, format);
+                if (advances != null) _graphics!.DrawString(text, font, brush, layoutRect, format, advances);
+                else _graphics!.DrawString(text, font, brush, layoutRect, format);
                 brush.Dispose();
             }
             font.Dispose();
@@ -555,13 +904,13 @@ namespace DRIT.Drawing.Vector.Svg
                     : id.Substring(hash + 1);
             }
 
-            if (Defs.TryGetValue(id, out var def))
+            // the clip is in the user space of the element (its own transform included), the clip of the graphics is in device space
+            using var clip = SvgClipReader.Resolve(id, Defs);
+            if (clip != null)
             {
-                if (def is GraphicsPath clipPath)
-                {
-                    using var region = new Region(clipPath);
-                    _graphics!.IntersectClip(region);
-                }
+                using var ctm = _graphics!.Transform;
+                clip.Transform(ctm);
+                _graphics.ApplyDeviceClip(clip, CombineMode.Intersect);
             }
         }
 

@@ -42,7 +42,12 @@ namespace DRIT.Drawing.Font
             {
                 case FontType.TTF:
                 case FontType.OTF:
-                    return TtfFontReader.Read(stream);
+                {
+                    // An OpenType font with CFF outlines ('OTTO') has no glyf table: it is a CffFont, whatever the caller calls it.
+                    byte[] bytes = ReadAllBytes(stream);
+                    using var sfntStream = new MemoryStream(bytes, writable: false);
+                    return IsOpenTypeCff(bytes) ? CffFontReader.Read(sfntStream) : TtfFontReader.Read(sfntStream);
+                }
 
                 case FontType.CFF:
                     return CffFontReader.Read(stream);
@@ -112,7 +117,7 @@ namespace DRIT.Drawing.Font
                 case FontType.OTF:
                 {
                     using var ms = new MemoryStream(fontBytes, writable: false);
-                    return TtfFontReader.Read(ms);
+                    return IsOpenTypeCff(fontBytes) ? CffFontReader.Read(ms) : TtfFontReader.Read(ms);
                 }
 
                 case FontType.CFF:
@@ -131,6 +136,10 @@ namespace DRIT.Drawing.Font
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────
+
+        // 'OTTO': an sfnt container whose outlines are in a 'CFF ' table
+        private static bool IsOpenTypeCff(byte[] data) =>
+            data.Length >= 4 && data[0] == 0x4F && data[1] == 0x54 && data[2] == 0x54 && data[3] == 0x4F;
 
         private static byte[] ReadAllBytes(System.IO.Stream stream)
         {

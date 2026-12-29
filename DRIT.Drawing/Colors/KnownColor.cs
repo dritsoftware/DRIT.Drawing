@@ -2,7 +2,7 @@ namespace DRIT.Drawing.Colors
 {
     /// <summary>
     /// Specifies known system and web colors, matching GDI+ KnownColor values exactly.
-    /// Values 1-26 are system colors; 27-167 are web/named colors; 168-174 are additional system colors.
+    /// Values 1-26 are system colors; 27-167 are web/named colors; 168-174 are additional system colors; 175 is the later-added web color RebeccaPurple.
     /// </summary>
     public enum KnownColor
     {
@@ -707,5 +707,9 @@ namespace DRIT.Drawing.Colors
         /// The background of a highlighted menu item.
         /// </summary>
         MenuHighlight            = 174,
+        /// <summary>
+        /// The named color RebeccaPurple (RGB 102, 51, 153).
+        /// </summary>
+        RebeccaPurple            = 175,
     }
 }

@@ -29,7 +29,8 @@ namespace DRIT.Drawing.Vector.Svg
         private Matrix _transform = new Matrix();
         private Region _clip = new Region();
         private SmoothingMode _smoothingMode = SmoothingMode.None;
-        private InterpolationMode _interpolationMode = InterpolationMode.NearestNeighbor;
+        private bool _smoothingSet; // a scene that never said anything about smoothing is not written as aliased
+        private InterpolationMode _interpolationMode = InterpolationMode.Bilinear;
         private CompositingMode _compositingMode = CompositingMode.SourceOver;
         private CompositingQuality _compositingQuality = CompositingQuality.Default;
         private PixelOffsetMode _pixelOffsetMode = PixelOffsetMode.Default;
@@ -73,7 +74,7 @@ namespace DRIT.Drawing.Vector.Svg
             set => _clip = value ?? new Region();
         }
 
-        public SmoothingMode SmoothingMode { get => _smoothingMode; set => _smoothingMode = value; }
+        public SmoothingMode SmoothingMode { get => _smoothingMode; set { _smoothingMode = value; _smoothingSet = true; } }
         public InterpolationMode InterpolationMode { get => _interpolationMode; set => _interpolationMode = value; }
         public CompositingMode CompositingMode { get => _compositingMode; set => _compositingMode = value; }
         public CompositingQuality CompositingQuality { get => _compositingQuality; set => _compositingQuality = value; }
@@ -173,6 +174,7 @@ namespace DRIT.Drawing.Vector.Svg
             Transform = _transform.Clone(),
             Clip = _clip.Clone(),
             SmoothingMode = _smoothingMode,
+            SmoothingSet = _smoothingSet,
             InterpolationMode = _interpolationMode,
             CompositingMode = _compositingMode,
             CompositingQuality = _compositingQuality,
@@ -188,6 +190,7 @@ namespace DRIT.Drawing.Vector.Svg
             _transform = frame.Transform;
             _clip = frame.Clip;
             _smoothingMode = frame.SmoothingMode;
+            _smoothingSet = frame.SmoothingSet;
             _interpolationMode = frame.InterpolationMode;
             _compositingMode = frame.CompositingMode;
             _compositingQuality = frame.CompositingQuality;
@@ -223,6 +226,7 @@ namespace DRIT.Drawing.Vector.Svg
             _w.WriteStartElement("path");
             _w.WriteAttribute("d", d);
             _w.WriteAttribute("fill", "none");
+            WriteShapeRendering();
             SvgPenWriter.WriteStroke(_w, pen, _defs);
             _w.WriteEndElement();
             EndGroup();
@@ -247,8 +251,18 @@ namespace DRIT.Drawing.Vector.Svg
             _w.WriteAttributeOptional("fill-rule",
                 fillMode == FillMode.Alternate ? "evenodd" : "nonzero", "nonzero");
             _w.WriteAttribute("stroke", "none");
+            WriteShapeRendering();
             _w.WriteEndElement();
             EndGroup();
+        }
+
+        // Aliased edges (SmoothingMode.None, said explicitly) are shape-rendering="crispEdges", which a browser honours; anti-aliased is the default of SVG
+        private void WriteShapeRendering()
+        {
+            if (_smoothingSet && _smoothingMode == SmoothingMode.None)
+            {
+                _w.WriteAttribute("shape-rendering", "crispEdges");
+            }
         }
 
         public void DrawImage(Image image, RectangleF destRect, RectangleF srcRect,
@@ -292,34 +306,133 @@ namespace DRIT.Drawing.Vector.Svg
             EndGroup();
         }
 
+        public void DrawString(string s, DRIT.Drawing.Text.Font font, Brush brush,
+                                RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances)
+        {
+            if (string.IsNullOrEmpty(s) || font == null || brush == null) return;
+
+            BeginGroup();
+            var textWriter = new SvgTextWriter(_w, _defs, _params);
+            textWriter.WriteText(s, font, brush, layoutRect, format, advances);
+            EndGroup();
+        }
+
+        // ── Layers ────────────────────────────────────────────────────────────
+
+        private int _maskCounter;
+        private readonly Stack<bool> _layerGroups = new Stack<bool>();
+
+        // A layer is a group with an opacity and a mask: <g opacity="..." mask="url(#id)" clip-path="..."> around its content. The mask is a <mask> written just
+        // before it, with the alpha-only version of the mask brush (white with the brush's alpha: the same to a renderer that uses the luminance of a mask and to
+        // one that uses its alpha) filling an area that covers the page, in the coordinate system that is current now (as a transform on the content).
+        public void BeginLayer(LayerOptions options)
+        {
+            if (options.IsTransparent)
+            {
+                _layerGroups.Push(false); // a group at full opacity is its content
+                return;
+            }
+
+            string? maskRef = null;
+            var maskBrush = LayerMasks.AlphaOnlyOf(options);
+            if (maskBrush != null)
+            {
+                var id = "mask" + (++_maskCounter);
+                maskRef = "url(#" + id + ")";
+                _w.WriteStartElement("mask");
+                _w.WriteAttribute("id", id);
+                _w.WriteAttribute("maskUnits", "userSpaceOnUse");
+                _w.WriteAttribute("x", 0);
+                _w.WriteAttribute("y", 0);
+                _w.WriteAttribute("width", _width);
+                _w.WriteAttribute("height", _height);
+                if (_transform.IsInvertible)
+                {
+                    using var inverse = _transform.Clone();
+                    inverse.Invert();
+                    var corners = new[] { new PointF(-1f, -1f), new PointF(_width + 1f, -1f), new PointF(_width + 1f, _height + 1f), new PointF(-1f, _height + 1f) };
+                    inverse.TransformPoints(corners);
+                    using var cover = new GraphicsPath();
+                    cover.AddPolygonCore(corners);
+                    var clip = _clip;
+                    _clip = new Region();
+                    _clip.MakeInfinite();
+                    FillPath(maskBrush, cover, FillMode.Winding);
+                    _clip = clip;
+                }
+
+                _w.WriteEndElement();
+            }
+
+            _w.WriteStartElement("g");
+            if (options.Opacity < 1f)
+                _w.WriteAttribute("opacity", options.Opacity);
+            if (maskRef != null)
+                _w.WriteAttribute("mask", maskRef);
+            if (!_clip.IsInfinite())
+            {
+                var clipRef = SvgClipWriter.WriteClipRef(_defs, _clip);
+                if (clipRef != null)
+                    _w.WriteAttribute("clip-path", clipRef);
+            }
+
+            _layerGroups.Push(true);
+        }
+
+        public void EndLayer()
+        {
+            if (_layerGroups.Count > 0 && _layerGroups.Pop())
+                _w.WriteEndElement();
+        }
+
         // ── Group wrapping (transform + clip) ─────────────────────────────────
 
+        // The clip of a Graphics is in device space and the transform applies to what is drawn, so the group with the clip must lie outside the group with
+        // the transform: clip-path on one element that also has a transform would be interpreted in the transformed space.
         private void BeginGroup()
         {
             bool hasTransform = !_transform.IsIdentity;
             bool hasClip = !_clip.IsInfinite();
-            if (!hasTransform && !hasClip) return;
-
-            _w.WriteStartElement("g");
-            if (hasTransform)
-            {
-                string t = SvgTransformWriter.WriteTransform(_transform, _params.CoordinatePrecision);
-                if (!string.IsNullOrEmpty(t))
-                    _w.WriteAttribute("transform", t);
-            }
             if (hasClip)
             {
                 string? clipRef = SvgClipWriter.WriteClipRef(_defs, _clip);
                 if (clipRef != null)
+                {
+                    _w.WriteStartElement("g");
                     _w.WriteAttribute("clip-path", clipRef);
+                }
+                else
+                {
+                    hasClip = false;
+                }
             }
+
+            _openClipGroups.Push(hasClip);
+            if (hasTransform)
+            {
+                string t = SvgTransformWriter.WriteTransform(_transform, _params.CoordinatePrecision);
+                if (!string.IsNullOrEmpty(t))
+                {
+                    _w.WriteStartElement("g");
+                    _w.WriteAttribute("transform", t);
+                    _openTransformGroups.Push(true);
+                    return;
+                }
+            }
+
+            _openTransformGroups.Push(false);
         }
 
         private void EndGroup()
         {
-            if (!_transform.IsIdentity || !_clip.IsInfinite())
+            if (_openTransformGroups.Pop())
+                _w.WriteEndElement();
+            if (_openClipGroups.Pop())
                 _w.WriteEndElement();
         }
+
+        private readonly Stack<bool> _openClipGroups = new Stack<bool>();
+        private readonly Stack<bool> _openTransformGroups = new Stack<bool>();
 
         // ── Dispose ───────────────────────────────────────────────────────────
 
@@ -334,6 +447,7 @@ namespace DRIT.Drawing.Vector.Svg
             public Matrix Transform = null!;
             public Region Clip = null!;
             public SmoothingMode SmoothingMode;
+            public bool SmoothingSet;
             public InterpolationMode InterpolationMode;
             public CompositingMode CompositingMode;
             public CompositingQuality CompositingQuality;

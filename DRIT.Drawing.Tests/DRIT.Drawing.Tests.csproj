@@ -24,5 +24,11 @@
   <ItemGroup>
     <None Update="TestAssets\Fonts\Lato-Regular.ttf" CopyToOutputDirectory="PreserveNewest" />
     <None Update="TestAssets\Fonts\Lato-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\Fonts\BoxCff.otf" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\Fonts\BoxTrueType.ttf" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\Wmf\gdi-clip-and-dib.wmf" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\Wmf\gdi-all-records.wmf" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\Tiff\*.tif;TestAssets\Tiff\*.rgba.gz;TestAssets\Tiff\manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\JpegXr\*.wdp;TestAssets\JpegXr\*.bgra;TestAssets\JpegXr\*.native;TestAssets\JpegXr\manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -32,6 +32,13 @@ namespace DRIT.Drawing.Vector.Svg
         public string Visibility    = "visible";
         public string ClipPath      = "none";
 
+        /// <summary><c>shape-rendering</c> (inherited): <c>crispEdges</c> and <c>optimizeSpeed</c> are aliased edges.</summary>
+        public string ShapeRendering = "auto";
+
+        /// <summary>Whether the shapes are drawn with aliased edges.</summary>
+        public bool IsCrisp => string.Equals(ShapeRendering, "crispEdges", StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(ShapeRendering, "optimizeSpeed", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>Creates a shallow copy.</summary>
         public SvgStyle Clone() => (SvgStyle)MemberwiseClone();
 
@@ -136,6 +143,7 @@ namespace DRIT.Drawing.Vector.Svg
                 case "display":           style.Display = value; break;
                 case "visibility":        style.Visibility = value; break;
                 case "clip-path":         style.ClipPath = value; break;
+                case "shape-rendering":   style.ShapeRendering = value; break;
             }
         }
 

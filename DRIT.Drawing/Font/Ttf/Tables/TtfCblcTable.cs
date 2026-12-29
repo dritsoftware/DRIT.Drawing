@@ -25,6 +25,9 @@ namespace DRIT.Drawing.Font.Ttf.Tables
             internal uint Length;
             /// <summary>CBDT image format (17 = SmallMetrics+PNG, 18 = BigMetrics+PNG, 19 = raw PNG).</summary>
             internal int ImageFormat;
+            /// <summary>The metrics the index subtable gives all its images (index format 2, for image format 19), in pixels of the strike.</summary>
+            internal bool HasMetrics;
+            internal int Width, Height, BearingX, BearingY;
         }
 
         // ── Internal data structures ──────────────────────────────────────────
@@ -40,6 +43,7 @@ namespace DRIT.Drawing.Font.Ttf.Tables
             internal uint[]? GlyphOffsets;
             // Format 2: constant image size
             internal uint   ImageSize;
+            internal int    Width, Height, BearingX, BearingY;
         }
 
         private struct StrikeInfo
@@ -77,6 +81,7 @@ namespace DRIT.Drawing.Font.Ttf.Tables
             if (strikeIndex < 0 || strikeIndex >= _strikes.Length) return null;
 
             var strike = _strikes[strikeIndex];
+            if (strike.SubTables == null) return null;
             if (glyphIndex < strike.StartGlyphIndex || glyphIndex > strike.EndGlyphIndex)
                 return null;
 
@@ -95,7 +100,12 @@ namespace DRIT.Drawing.Font.Ttf.Tables
                     {
                         CbdtOffset  = start,
                         Length      = sub.ImageSize,
-                        ImageFormat = sub.ImageFormat
+                        ImageFormat = sub.ImageFormat,
+                        HasMetrics  = true,
+                        Width       = sub.Width,
+                        Height      = sub.Height,
+                        BearingX    = sub.BearingX,
+                        BearingY    = sub.BearingY
                     };
                 }
 
@@ -228,8 +238,12 @@ namespace DRIT.Drawing.Font.Ttf.Tables
                         // Format 2: constant-size images
                         if (istBase + 8 + 12 > rawBytes.Length) { subTables[st] = entry; continue; }
                         entry.ImageSize = reader.ReadUInt32();
-                        // BigGlyphMetrics (8 bytes) — skip
-                        reader.Skip(8);
+                        // BigGlyphMetrics: height, width, horiBearingX, horiBearingY, horiAdvance, then the vertical three
+                        entry.Height   = reader.ReadUInt8();
+                        entry.Width    = reader.ReadUInt8();
+                        entry.BearingX = (sbyte)reader.ReadUInt8();
+                        entry.BearingY = (sbyte)reader.ReadUInt8();
+                        reader.Skip(4);
                     }
                     else if (indexFormat == 3)
                     {

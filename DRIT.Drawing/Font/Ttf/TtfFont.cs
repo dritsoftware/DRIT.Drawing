@@ -111,6 +111,8 @@ namespace DRIT.Drawing.Font.Ttf
             {
                 m.TypoAscender    = t.Os2Table.TypoAscender;
                 m.TypoDescender   = t.Os2Table.TypoDescender;
+                m.WinAscent       = t.Os2Table.WinAscent;
+                m.WinDescent      = t.Os2Table.WinDescent;
                 m.StrikeoutPosition = t.Os2Table.StrikeoutPosition;
                 m.StrikeoutSize     = t.Os2Table.StrikeoutSize;
             }

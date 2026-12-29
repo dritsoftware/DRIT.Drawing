@@ -69,7 +69,7 @@ namespace DRIT.Drawing.Vector.Svg
             w.WriteAttribute("viewBox", "0 0 " + scene.Width + " " + scene.Height);
 
             // Write defs (gradients, patterns, clip paths)
-            SvgBrushWriter.WriteDefs(w, defs);
+            SvgBrushWriter.WriteDefs(w, defs, p);
 
             // Write body: replay scene onto SvgDrawingContext
             using (var ctx = new SvgDrawingContext(w, defs, p, scene.Width, scene.Height))

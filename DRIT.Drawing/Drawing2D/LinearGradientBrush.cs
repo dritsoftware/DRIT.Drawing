@@ -65,8 +65,10 @@ namespace DRIT.Drawing.Drawing2D
         /// <param name="color1">The starting color.</param>
         /// <param name="color2">The ending color.</param>
         /// <param name="mode">The linear gradient mode specifying the direction.</param>
+        /// <exception cref="ArgumentException">The width or height of <paramref name="rect"/> is zero.</exception>
         public LinearGradientBrush(RectangleF rect, Color color1, Color color2, LinearGradientMode mode)
         {
+            ThrowIfEmptyRect(rect);
             _colors    = new[] { color1, color2 };
             _rectangle = rect;
             _wrapMode  = WrapMode.Tile;
@@ -102,8 +104,10 @@ namespace DRIT.Drawing.Drawing2D
         /// <param name="color2">The ending color.</param>
         /// <param name="angle">The angle of the gradient in degrees.</param>
         /// <param name="isAngleScaleable">If <c>true</c>, the angle scales with the shape.</param>
+        /// <exception cref="ArgumentException">The width or height of <paramref name="rect"/> is zero.</exception>
         public LinearGradientBrush(RectangleF rect, Color color1, Color color2, float angle, bool isAngleScaleable)
         {
+            ThrowIfEmptyRect(rect);
             _colors    = new[] { color1, color2 };
             _rectangle = rect;
             _wrapMode  = WrapMode.Tile;
@@ -176,19 +180,88 @@ namespace DRIT.Drawing.Drawing2D
         /// <summary>
         /// Gets or sets the blend factors for custom gradient blending.
         /// </summary>
+        /// <exception cref="ArgumentException">The factors and positions differ in length, or the first position is not 0 or the last is not 1.</exception>
         public Blend? Blend
         {
             get => _blend;
-            set { _blend = value; if (value != null) _interpolationColors = null; }
+            set { value?.ValidateForBrush(); _blend = value; if (value != null) _interpolationColors = null; }
         }
 
         /// <summary>
         /// Gets or sets the color blend for custom gradient interpolation.
         /// </summary>
+        /// <exception cref="ArgumentNullException">The value is null.</exception>
+        /// <exception cref="ArgumentException">The blend has fewer than two colors, its colors and positions differ in length, or its first position is not 0 or its last is not 1.</exception>
         public ColorBlend InterpolationColors
         {
             get => _interpolationColors ?? DefaultColorBlend();
-            set { _interpolationColors = value; _blend = null; }
+            set
+            {
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                value.ValidateForBrush();
+                SetInterpolationColorsCore(value);
+            }
+        }
+
+        /// <summary>Assigns stops without validation; imported SVG gradients can start after 0 or end before 1.</summary>
+        internal void SetInterpolationColorsCore(ColorBlend value) { _interpolationColors = value; _blend = null; }
+
+        /// <summary>
+        /// Creates a gradient whose start and end points are given relative to a bounding box, where (0, 0) is its upper-left corner and (1, 1) its lower-right corner
+        /// (WPF's <c>BrushMappingMode.RelativeToBoundingBox</c>). The points are resolved against <paramref name="bounds"/> once, so the result is an ordinary
+        /// brush; the color of the end points continues beyond them (<see cref="WrapMode.Clamp"/>), as a WPF gradient pads.
+        /// </summary>
+        /// <param name="startPoint">The start point of the gradient in unit coordinates of the box, for example (0, 0.5) for the middle of the left edge.</param>
+        /// <param name="endPoint">The end point of the gradient in unit coordinates of the box, for example (1, 0.5).</param>
+        /// <param name="startColor">The color at the start point.</param>
+        /// <param name="endColor">The color at the end point.</param>
+        /// <param name="bounds">The bounding box of the shape the brush will fill. It must not be empty.</param>
+        /// <returns>A new brush; create one per shape.</returns>
+        /// <remarks>
+        /// As in WPF, the lines of equal color are perpendicular to the gradient vector in the coordinates of the drawing, not in the unit square: on a box that is not
+        /// square, a diagonal gradient is not stretched with the box.
+        /// </remarks>
+        /// <exception cref="ArgumentException">The bounds have no width or no height, or the two points are the same.</exception>
+        public static LinearGradientBrush CreateRelative(PointF startPoint, PointF endPoint, Color startColor, Color endColor, RectangleF bounds)
+        {
+            ThrowIfEmptyRect(bounds);
+            if (startPoint.X == endPoint.X && startPoint.Y == endPoint.Y)
+                throw new ArgumentException("The start and end points of a linear gradient must differ.");
+
+            return new LinearGradientBrush(ResolveRelative(startPoint, bounds), ResolveRelative(endPoint, bounds), startColor, endColor)
+            {
+                WrapMode = WrapMode.Clamp
+            };
+        }
+
+        /// <summary>
+        /// Creates a gradient with several color stops whose start and end points are given relative to a bounding box (see
+        /// <see cref="CreateRelative(PointF, PointF, Color, Color, RectangleF)"/>).
+        /// </summary>
+        /// <param name="startPoint">The start point of the gradient in unit coordinates of the box.</param>
+        /// <param name="endPoint">The end point of the gradient in unit coordinates of the box.</param>
+        /// <param name="colors">The colors and their positions (0 at the start point, 1 at the end point), like the stops of a WPF gradient.</param>
+        /// <param name="bounds">The bounding box of the shape the brush will fill. It must not be empty.</param>
+        /// <returns>A new brush.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="colors"/> is null.</exception>
+        /// <exception cref="ArgumentException">The bounds are empty, the points are the same, or the blend is not valid for a brush.</exception>
+        public static LinearGradientBrush CreateRelative(PointF startPoint, PointF endPoint, ColorBlend colors, RectangleF bounds)
+        {
+            if (colors == null) throw new ArgumentNullException(nameof(colors));
+            if (colors.Colors == null || colors.Colors.Length < 2) throw new ArgumentException("The blend needs at least two colors.", nameof(colors));
+            var brush = CreateRelative(startPoint, endPoint, colors.Colors[0], colors.Colors[colors.Colors.Length - 1], bounds);
+            try { brush.InterpolationColors = colors; }
+            catch { brush.Dispose(); throw; }
+            return brush;
+        }
+
+        private static PointF ResolveRelative(PointF point, RectangleF bounds)
+            => new PointF(bounds.X + point.X * bounds.Width, bounds.Y + point.Y * bounds.Height);
+
+        private static void ThrowIfEmptyRect(RectangleF rect)
+        {
+            if (rect.Width == 0f || rect.Height == 0f)
+                throw new ArgumentException("The rectangle of a linear gradient must not be empty.", nameof(rect));
         }
 
         /// <summary>
@@ -249,8 +322,11 @@ namespace DRIT.Drawing.Drawing2D
         /// </summary>
         /// <param name="focus">The focus position (0.0 to 1.0).</param>
         /// <param name="scale">The scale factor for the blend.</param>
+        /// <exception cref="ArgumentException"><paramref name="focus"/> or <paramref name="scale"/> is outside 0..1.</exception>
         public void SetBlendTriangularShape(float focus, float scale = 1f)
         {
+            if (!(focus >= 0f && focus <= 1f)) throw new ArgumentException("The focus must be between 0 and 1.", nameof(focus));
+            if (!(scale >= 0f && scale <= 1f)) throw new ArgumentException("The scale must be between 0 and 1.", nameof(scale));
             // Creates a triangular blend: 0 → scale at focus → 0
             float mid = Math.Max(0f, Math.Min(1f, focus));
             _blend = new Blend(3)
@@ -266,8 +342,11 @@ namespace DRIT.Drawing.Drawing2D
         /// </summary>
         /// <param name="focus">The focus position (0.0 to 1.0).</param>
         /// <param name="scale">The scale factor for the blend.</param>
+        /// <exception cref="ArgumentException"><paramref name="focus"/> or <paramref name="scale"/> is outside 0..1.</exception>
         public void SetSigmaBellShape(float focus, float scale = 1f)
         {
+            if (!(focus >= 0f && focus <= 1f)) throw new ArgumentException("The focus must be between 0 and 1.", nameof(focus));
+            if (!(scale >= 0f && scale <= 1f)) throw new ArgumentException("The scale must be between 0 and 1.", nameof(scale));
             // Creates a bell-curve blend approximated with 7 sample points
             const int pts = 7;
             float mid = Math.Max(0f, Math.Min(1f, focus));

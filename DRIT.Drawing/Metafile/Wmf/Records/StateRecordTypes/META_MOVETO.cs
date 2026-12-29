@@ -21,10 +21,21 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
         /// </summary>
         public short X;
 
+        public META_MOVETO()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_MOVETO;
+        }
+
         public override void Read(BinaryReader reader)
         {
             this.Y = reader.ReadInt16();
             this.X = reader.ReadInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(Y);
+            writer.Write(X);
         }
     }
 }

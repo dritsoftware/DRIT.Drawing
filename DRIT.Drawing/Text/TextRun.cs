@@ -40,5 +40,8 @@ namespace DRIT.Drawing.Text
         public float   X          { get; set; }
         public float   Baseline   { get; set; }
         public float   Width      { get; set; }
+
+        /// <summary>Index in the source string of the first character of <see cref="Text"/>.</summary>
+        internal int   SourceStart { get; set; }
     }
 }

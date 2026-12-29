@@ -6,11 +6,11 @@ using DRIT.Drawing.Imaging;
 namespace DRIT.Drawing.Brushes
 {
     /// <summary>
-    /// Fills the interior of a shape with an image, optionally tiling/wrapping it.
+    /// Fills the interior of a shape with an image, optionally tiling/wrapping it. <see cref="FromScene(DRIT.Drawing.Imaging.SvgImage)"/> makes a brush that tiles a recorded scene instead of an image.
     /// </summary>
-    public sealed class TextureBrush : Brush
+    public sealed partial class TextureBrush : Brush
     {
-        private Image    _image;
+        private Image?   _image;
         private WrapMode _wrapMode;
         private Matrix   _transform;
 
@@ -57,7 +57,11 @@ namespace DRIT.Drawing.Brushes
         /// <summary>
         /// Gets the image associated with this <see cref="TextureBrush"/>.
         /// </summary>
-        public Image Image => _image;
+        /// <remarks>
+        /// For a brush made by <see cref="FromScene"/> this is the scene drawn at one pixel per scene unit over its viewbox, which is what code that only knows images
+        /// (the EMF writer, for instance) uses; the rasterizer and the SVG writer use the scene itself.
+        /// </remarks>
+        public Image Image => _scene != null ? SceneDefaultTile() : _image!;
 
         /// <summary>
         /// Gets or sets the wrap mode for tiling the image.
@@ -125,10 +129,19 @@ namespace DRIT.Drawing.Brushes
         /// </summary>
         /// <returns>A new <see cref="TextureBrush"/> with the same properties.</returns>
         public override Brush Clone()
-            => new TextureBrush(_image, _wrapMode)
-               {
-                   _transform = (Matrix)_transform.Clone(),
-               };
+            => _scene != null
+                ? new TextureBrush(_scene, _viewbox, _wrapMode) { _transform = (Matrix)_transform.Clone(), ExactTexels = ExactTexels }
+                : new TextureBrush(_image!, _wrapMode)
+                  {
+                      _transform = (Matrix)_transform.Clone(),
+                      ExactTexels = ExactTexels,
+                  };
+
+        /// <summary>
+        /// Whether nearest-neighbour sampling gives a pixel the texel that holds the centre of the pixel (the brush of a pattern of a metafile: a texel is a device pixel). Otherwise the
+        /// position is rounded, which takes the next texel for every other pixel when the brush is not scaled.
+        /// </summary>
+        internal bool ExactTexels { get; set; }
 
         /// <summary>
         /// Releases the unmanaged resources used by the <see cref="TextureBrush"/>.

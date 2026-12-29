@@ -82,12 +82,15 @@ namespace DRIT.Drawing.Drawing2D
         /// <summary>
         /// Gets or sets the array of surround colors.
         /// </summary>
+        /// <exception cref="ArgumentNullException">The value is null.</exception>
+        /// <exception cref="ArgumentException">The value is empty.</exception>
         public Color[] SurroundColors
         {
             get => (Color[])_surroundColors.Clone();
             set
             {
                 if (value == null) throw new ArgumentNullException(nameof(value));
+                if (value.Length == 0) throw new ArgumentException("At least one surround color is required.", nameof(value));
                 _surroundColors = (Color[])value.Clone();
             }
         }
@@ -153,20 +156,25 @@ namespace DRIT.Drawing.Drawing2D
         /// <summary>
         /// Gets or sets the blend factors for custom gradient blending.
         /// </summary>
+        /// <exception cref="ArgumentException">The factors and positions differ in length, or the first position is not 0 or the last is not 1.</exception>
         public Blend? Blend
         {
             get => _blend;
-            set => _blend = value;
+            set { value?.ValidateForBrush(); _blend = value; }
         }
 
         /// <summary>
         /// Gets or sets the color blend for custom gradient interpolation.
         /// </summary>
+        /// <exception cref="ArgumentException">A non-null blend has fewer than two colors, its colors and positions differ in length, or its first position is not 0 or its last is not 1.</exception>
         public ColorBlend? InterpolationColors
         {
             get => _interpolationColors;
-            set => _interpolationColors = value;
+            set { value?.ValidateForBrush(); _interpolationColors = value; }
         }
+
+        /// <summary>Assigns stops without validation; imported SVG gradients can start after 0 or end before 1.</summary>
+        internal void SetInterpolationColorsCore(ColorBlend? value) => _interpolationColors = value;
 
         // -----------------------------------------------------------------------
         // Transform helpers

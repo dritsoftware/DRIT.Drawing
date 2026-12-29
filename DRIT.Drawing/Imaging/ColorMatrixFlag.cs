@@ -16,8 +16,8 @@ namespace DRIT.Drawing.Imaging
         SkipGrays = 1,
 
         /// <summary>
-        /// Use alternate grayscale.
+        /// Use the separate gray matrix for gray shades.
         /// </summary>
-        AltGray   = 2,
+        AltGrays  = 2,
     }
 }

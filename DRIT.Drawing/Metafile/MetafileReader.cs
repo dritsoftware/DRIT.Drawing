@@ -216,11 +216,20 @@ namespace DRIT.Drawing.Metafile
 
         private static MetafileDocument ReadEmfPlus(Stream stream)
         {
+            byte[] raw;
+            using (var copy = new MemoryStream())
+            {
+                stream.CopyTo(copy);
+                raw = copy.ToArray();
+            }
+
+            stream.Position -= raw.Length;
             var emfPlusReader = new EmfPlusReader();
             emfPlusReader.Read(stream);
 
             return new MetafileDocument
             {
+                RawEmfPlus = raw,
                 Format = MetafileFormat.EmfPlus,
                 EmfPlusDataSize = emfPlusReader.DataSize,
                 EmfPlusCommentIdentifier = emfPlusReader.CommentIdentifier,

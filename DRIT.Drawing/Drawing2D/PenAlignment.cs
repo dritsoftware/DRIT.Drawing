@@ -14,5 +14,14 @@ namespace DRIT.Drawing.Drawing2D
         /// The pen stroke is inset from the outline.
         /// </summary>
         Inset  = 1,
+
+        /// <summary>The pen is centered on the outline; GDI+ treats this like <see cref="Center"/> for most shapes.</summary>
+        Outset = 2,
+
+        /// <summary>The pen is positioned to the left of the outline; GDI+ treats this like <see cref="Center"/> for most shapes.</summary>
+        Left   = 3,
+
+        /// <summary>The pen is positioned to the right of the outline; GDI+ treats this like <see cref="Center"/> for most shapes.</summary>
+        Right  = 4,
     }
 }

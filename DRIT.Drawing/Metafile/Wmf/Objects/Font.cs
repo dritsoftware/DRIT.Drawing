@@ -78,6 +78,9 @@ namespace DRIT.Drawing.Metafile.Wmf.Objects
         /// <summary>
         ///     A PitchAndFamily object (section 2.2.2.14) that defines the pitch and the family of the font. Font families specify the look of fonts in a general way and are intended for specifying fonts when the exact typeface wanted is not available.
         /// </summary>
+        /// <summary>How closely the font is matched to what was asked for (a byte between the clip precision and the pitch and family).</summary>
+        public byte Quality { get; set; }
+
         public byte PitchAndFamily { get; set; }
 
         public string Facename { get; set; } = string.Empty;
@@ -95,6 +98,7 @@ namespace DRIT.Drawing.Metafile.Wmf.Objects
             writer.Write((byte)CharSet);
             writer.Write((byte)OutPrecision);
             writer.Write((byte)ClipPrecision);
+            writer.Write(Quality);
             writer.Write(PitchAndFamily);
             // Facename is a null-terminated ANSI string, max 32 bytes
             var facenameBytes = new byte[32];
@@ -120,6 +124,7 @@ namespace DRIT.Drawing.Metafile.Wmf.Objects
             CharSet = (CharacterSet)reader.ReadByte();
             OutPrecision = (OutPrecision)reader.ReadByte();
             ClipPrecision = (ClipPrecision)reader.ReadByte();
+            Quality = reader.ReadByte();
             PitchAndFamily = reader.ReadByte();
             var facenameBytes = reader.ReadBytes(32);
             int facenameLen = Array.IndexOf(facenameBytes, (byte)0);

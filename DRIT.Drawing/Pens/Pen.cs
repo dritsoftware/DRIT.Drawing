@@ -91,7 +91,7 @@ namespace DRIT.Drawing.Pens
             }
             set
             {
-                CheckDisposed();
+                CheckModifiable();
                 _color = value;
                 _brush = null;
             }
@@ -103,7 +103,7 @@ namespace DRIT.Drawing.Pens
         public float Width
         {
             get { CheckDisposed(); return _width; }
-            set { CheckDisposed(); _width = value; }
+            set { CheckModifiable(); _width = value; }
         }
 
         /// <summary>
@@ -114,11 +114,11 @@ namespace DRIT.Drawing.Pens
             get
             {
                 CheckDisposed();
-                return _brush ?? new SolidBrush(_color);
+                return _brush == null ? new SolidBrush(_color) : _readOnly ? _brush.Clone() : _brush;
             }
             set
             {
-                CheckDisposed();
+                CheckModifiable();
                 if (value == null) throw new ArgumentNullException(nameof(value));
                 _brush = value;
                 if (value is SolidBrush sb)
@@ -151,7 +151,7 @@ namespace DRIT.Drawing.Pens
         public LineCap StartCap
         {
             get { CheckDisposed(); return _startCap; }
-            set { CheckDisposed(); _startCap = value; }
+            set { CheckModifiable(); _startCap = value; }
         }
 
         /// <summary>
@@ -160,7 +160,21 @@ namespace DRIT.Drawing.Pens
         public LineCap EndCap
         {
             get { CheckDisposed(); return _endCap; }
-            set { CheckDisposed(); _endCap = value; }
+            set { CheckModifiable(); _endCap = value; }
+        }
+
+        /// <summary>
+        /// Sets the start, end and dash caps of this pen.
+        /// </summary>
+        /// <param name="startCap">The cap at the start of a line.</param>
+        /// <param name="endCap">The cap at the end of a line.</param>
+        /// <param name="dashCap">The cap at the ends of dashes.</param>
+        public void SetLineCap(LineCap startCap, LineCap endCap, DashCap dashCap)
+        {
+            CheckModifiable();
+            _startCap = startCap;
+            _endCap = endCap;
+            _dashCap = dashCap;
         }
 
         /// <summary>
@@ -169,16 +183,17 @@ namespace DRIT.Drawing.Pens
         public LineJoin LineJoin
         {
             get { CheckDisposed(); return _lineJoin; }
-            set { CheckDisposed(); _lineJoin = value; }
+            set { CheckModifiable(); _lineJoin = value; }
         }
 
         /// <summary>
-        /// Gets or sets the miter limit for sharp join angles.
+        /// Gets or sets the miter limit for sharp join angles. Values below 1 are stored as 1, as in System.Drawing.
         /// </summary>
         public float MiterLimit
         {
             get { CheckDisposed(); return _miterLimit; }
-            set { CheckDisposed(); _miterLimit = value; }
+            // GDI+ clamps the limit to at least 1 when it is set, so the getter reads back the clamped value.
+            set { CheckModifiable(); _miterLimit = value < 1f ? 1f : value; }
         }
 
         /// <summary>
@@ -189,7 +204,7 @@ namespace DRIT.Drawing.Pens
             get { CheckDisposed(); return _dashStyle; }
             set
             {
-                CheckDisposed();
+                CheckModifiable();
                 _dashStyle = value;
                 if (value != DashStyle.Custom)
                     _dashPattern = null;
@@ -202,25 +217,47 @@ namespace DRIT.Drawing.Pens
         public float DashOffset
         {
             get { CheckDisposed(); return _dashOffset; }
-            set { CheckDisposed(); _dashOffset = value; }
+            set { CheckModifiable(); _dashOffset = value; }
         }
 
         /// <summary>
-        /// Gets or sets the dash pattern for custom line styles.
+        /// Gets or sets the dash pattern: alternating dash and gap lengths in units of the pen width. For a preset <see cref="DashStyle"/> the getter returns the lengths of that preset (as System.Drawing does), for example 3, 1 for <see cref="DashStyle.Dash"/>; setting a pattern makes the style <see cref="DashStyle.Custom"/>.
         /// </summary>
+        /// <exception cref="ArgumentNullException">The value is null.</exception>
+        /// <exception cref="ArgumentException">The value is empty or contains a length that is zero, negative or not a number.</exception>
         public float[] DashPattern
         {
             get
             {
                 CheckDisposed();
-                return _dashPattern != null ? (float[])_dashPattern.Clone() : Array.Empty<float>();
+                if (_dashPattern != null) return (float[])_dashPattern.Clone();
+                switch (_dashStyle)
+                {
+                    case DashStyle.Dash:       return new[] { 3f, 1f };
+                    case DashStyle.Dot:        return new[] { 1f, 1f };
+                    case DashStyle.DashDot:    return new[] { 3f, 1f, 1f, 1f };
+                    case DashStyle.DashDotDot: return new[] { 3f, 1f, 1f, 1f, 1f, 1f };
+                    default:                   return Array.Empty<float>();
+                }
             }
             set
             {
-                CheckDisposed();
-                _dashPattern = value != null ? (float[])value.Clone() : null;
-                _dashStyle   = DashStyle.Custom;
+                CheckModifiable();
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                if (value.Length == 0) throw new ArgumentException("The dash pattern must not be empty.", nameof(value));
+                foreach (float length in value)
+                    if (!(length > 0f))
+                        throw new ArgumentException("Every length in a dash pattern must be greater than zero.", nameof(value));
+                SetDashPatternCore(value);
             }
+        }
+
+        /// <summary>Sets a custom pattern without System.Drawing's validation; imported documents may contain zero-length dashes (dots drawn with round caps).</summary>
+        internal void SetDashPatternCore(float[]? pattern)
+        {
+            CheckModifiable();
+            _dashPattern = pattern != null ? (float[])pattern.Clone() : null;
+            _dashStyle   = DashStyle.Custom;
         }
 
         /// <summary>
@@ -229,7 +266,7 @@ namespace DRIT.Drawing.Pens
         public DashCap DashCap
         {
             get { CheckDisposed(); return _dashCap; }
-            set { CheckDisposed(); _dashCap = value; }
+            set { CheckModifiable(); _dashCap = value; }
         }
 
         /// <summary>
@@ -238,16 +275,46 @@ namespace DRIT.Drawing.Pens
         public PenAlignment Alignment
         {
             get { CheckDisposed(); return _alignment; }
-            set { CheckDisposed(); _alignment = value; }
+            set { CheckModifiable(); _alignment = value; }
         }
 
         /// <summary>
-        /// Gets or sets the compound array for compound pen strokes.
+        /// Gets or sets the compound array for compound pen strokes: pairs of start and end positions across the
+        /// pen width, each between 0 and 1 and not decreasing; the pairs are the parallel lines that are drawn, counted from the left of the direction of the
+        /// path. Empty when the pen is not compound.
         /// </summary>
-        public float[]? CompoundArray
+        /// <exception cref="ArgumentNullException">The value is null.</exception>
+        /// <exception cref="ArgumentException">The value is empty, has an odd length, or its numbers are outside 0..1 or decrease.</exception>
+        public float[] CompoundArray
         {
-            get { CheckDisposed(); return _compoundArray != null ? (float[])_compoundArray.Clone() : null; }
-            set { CheckDisposed(); _compoundArray = value != null ? (float[])value.Clone() : null; }
+            get { CheckDisposed(); return _compoundArray != null ? (float[])_compoundArray.Clone() : Array.Empty<float>(); }
+            set
+            {
+                CheckModifiable();
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                if (value.Length == 0 || value.Length % 2 != 0)
+                    throw new ArgumentException("A compound array needs an even, non-zero number of values.", nameof(value));
+                float previous = 0f;
+                for (int i = 0; i < value.Length; i++)
+                {
+                    float v = value[i];
+                    if (!(v >= 0f) || v > 1f || (i > 0 && v < previous))
+                        throw new ArgumentException("Compound array values must not decrease and must be between 0 and 1.", nameof(value));
+                    previous = v;
+                }
+                _compoundArray = (float[])value.Clone();
+            }
+        }
+
+        /// <summary>Whether the pen draws parallel lines (<see cref="CompoundArray"/> is set).</summary>
+        internal bool IsCompound => _compoundArray != null && _compoundArray.Length >= 2;
+
+        /// <summary>The pen without its compound array: what each parallel line of a compound pen is drawn with.</summary>
+        internal Pen WithoutCompound()
+        {
+            Pen copy = (Pen)Clone();
+            copy._compoundArray = null;
+            return copy;
         }
 
         /// <summary>
@@ -256,7 +323,7 @@ namespace DRIT.Drawing.Pens
         public CustomLineCap? CustomStartCap
         {
             get { CheckDisposed(); return _customStartCap; }
-            set { CheckDisposed(); _customStartCap = value; }
+            set { CheckModifiable(); _customStartCap = value; }
         }
 
         /// <summary>
@@ -265,7 +332,7 @@ namespace DRIT.Drawing.Pens
         public CustomLineCap? CustomEndCap
         {
             get { CheckDisposed(); return _customEndCap; }
-            set { CheckDisposed(); _customEndCap = value; }
+            set { CheckModifiable(); _customEndCap = value; }
         }
 
         /// <summary>
@@ -273,8 +340,8 @@ namespace DRIT.Drawing.Pens
         /// </summary>
         public Matrix Transform
         {
-            get { CheckDisposed(); return _transform; }
-            set { CheckDisposed(); _transform = value ?? new Matrix(); }
+            get { CheckDisposed(); return _readOnly ? _transform.Clone() : _transform; }
+            set { CheckModifiable(); _transform = value ?? new Matrix(); }
         }
 
         // -----------------------------------------------------------------------
@@ -286,7 +353,7 @@ namespace DRIT.Drawing.Pens
         /// </summary>
         public void ResetTransform()
         {
-            CheckDisposed();
+            CheckModifiable();
             _transform.Reset();
         }
 
@@ -297,7 +364,7 @@ namespace DRIT.Drawing.Pens
         /// <param name="order">The order of multiplication (prepend or append).</param>
         public void MultiplyTransform(Matrix matrix, MatrixOrder order = MatrixOrder.Prepend)
         {
-            CheckDisposed();
+            CheckModifiable();
             _transform.Multiply(matrix, order);
         }
 
@@ -308,7 +375,7 @@ namespace DRIT.Drawing.Pens
         /// <param name="order">The order of multiplication (prepend or append).</param>
         public void RotateTransform(float angle, MatrixOrder order = MatrixOrder.Prepend)
         {
-            CheckDisposed();
+            CheckModifiable();
             _transform.Rotate(angle, order);
         }
 
@@ -320,7 +387,7 @@ namespace DRIT.Drawing.Pens
         /// <param name="order">The order of multiplication (prepend or append).</param>
         public void ScaleTransform(float sx, float sy, MatrixOrder order = MatrixOrder.Prepend)
         {
-            CheckDisposed();
+            CheckModifiable();
             _transform.Scale(sx, sy, order);
         }
 
@@ -332,8 +399,33 @@ namespace DRIT.Drawing.Pens
         /// <param name="order">The order of multiplication (prepend or append).</param>
         public void TranslateTransform(float dx, float dy, MatrixOrder order = MatrixOrder.Prepend)
         {
-            CheckDisposed();
+            CheckModifiable();
             _transform.Translate(dx, dy, order);
+        }
+
+        // -----------------------------------------------------------------------
+        // Read-only pens
+        // -----------------------------------------------------------------------
+
+        private bool _readOnly;
+
+        /// <summary>
+        /// Gets a value indicating whether this pen is read-only: every setter and transform method throws <see cref="ArgumentException"/> (as System.Drawing does for
+        /// <c>Pens.Red</c>), <see cref="Dispose"/> does nothing, and so the pen may be shared and drawn with from several threads at once, as a frozen WPF <c>Pen</c> can.
+        /// The pens of the <see cref="Pens"/> class are read-only.
+        /// </summary>
+        public bool IsReadOnly => _readOnly;
+
+        /// <summary>
+        /// Returns a read-only copy of this pen, or this pen when it is read-only already (WPF: <c>Freeze</c>, on a copy). The brush of the pen is copied.
+        /// </summary>
+        /// <returns>A pen that cannot be modified or disposed.</returns>
+        public Pen AsReadOnly()
+        {
+            if (_readOnly) return this;
+            Pen copy = Clone();
+            copy._readOnly = true;
+            return copy;
         }
 
         // -----------------------------------------------------------------------
@@ -370,6 +462,7 @@ namespace DRIT.Drawing.Pens
         /// </summary>
         public void Dispose()
         {
+            if (_readOnly) return; // a shared pen (Pens.Red, AsReadOnly) outlives every caller that disposes it
             _disposed = true;
             _transform.Dispose();
             GC.SuppressFinalize(this);
@@ -386,6 +479,13 @@ namespace DRIT.Drawing.Pens
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(Pen));
+        }
+
+        private void CheckModifiable()
+        {
+            CheckDisposed();
+            if (_readOnly)
+                throw new ArgumentException("Pen is read-only and cannot be modified; use Clone() to get a pen that can.");
         }
     }
 }

@@ -65,9 +65,44 @@ namespace DRIT.Drawing.Tests
             Assert.AreEqual(40, pixel.B, 2);
 
             MetafileHeader header = metafile.GetMetafileHeader();
-            Assert.IsTrue(header.IsWmf);
+            Assert.IsTrue(header.IsWmf());
             Assert.AreEqual(16, metafile.Width);
             Assert.AreEqual(16, metafile.Height);
+        }
+
+        [TestMethod]
+        public void MetafileHeader_Wmf_ReportsItsKindWithTheSystemDrawingMethods()
+        {
+            byte[] bytes = CreateWmfSetPixelFixture(16, 16, 5, 6, Color.FromArgb(255, 12, 180, 40));
+            using var metafile = new Drawing.Imaging.Metafile(new MemoryStream(bytes));
+            MetafileHeader header = metafile.GetMetafileHeader();
+
+            Assert.IsTrue(header.IsWmf());
+            Assert.IsTrue(header.IsWmfPlaceable(), "the fixture has a placeable header");
+            Assert.IsFalse(header.IsEmf());
+            Assert.IsFalse(header.IsEmfPlus());
+            Assert.IsFalse(header.IsEmfPlusDual());
+            Assert.IsFalse(header.IsEmfPlusOnly());
+            Assert.IsFalse(header.IsEmfOrEmfPlus());
+            Assert.IsFalse(header.IsDisplay());
+            Assert.AreEqual(bytes.Length, header.MetafileSize);
+            Assert.AreEqual(0x300, header.Version);
+        }
+
+        [TestMethod]
+        public void MetafileHeader_Emf_ReportsItsKindWithTheSystemDrawingMethods()
+        {
+            byte[] bytes = CreateEmfSetPixelFixture(16, 16, 6, 7, Color.FromArgb(255, 30, 140, 220));
+            using var metafile = new Drawing.Imaging.Metafile(new MemoryStream(bytes));
+            MetafileHeader header = metafile.GetMetafileHeader();
+
+            Assert.IsTrue(header.IsEmf());
+            Assert.IsTrue(header.IsEmfOrEmfPlus());
+            Assert.IsFalse(header.IsWmf());
+            Assert.IsFalse(header.IsWmfPlaceable());
+            Assert.IsFalse(header.IsEmfPlus());
+            Assert.AreEqual(bytes.Length, header.MetafileSize);
+            Assert.AreEqual(0x10000, header.Version);
         }
 
         private static byte[] CreateWmfSetPixelFixture(int width, int height, int x, int y, Color color)
@@ -139,8 +174,8 @@ namespace DRIT.Drawing.Tests
                     },
                     Millimeters = new SizeL
                     {
-                        cx = (uint)Math.Max(1, width * 3),
-                        cy = (uint)Math.Max(1, height * 3),
+                        cx = (uint)Math.Max(1, width), // one pixel per millimetre, as the frame says
+                        cy = (uint)Math.Max(1, height),
                     },
                 },
             };

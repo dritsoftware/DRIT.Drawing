@@ -69,6 +69,32 @@ internal static class RenderingExamples
     #endregion
 
     /// <summary>
+    /// Draws the same overlapping shapes with the opacity on each shape and as one layer, to show that a layer is composited as a single object.
+    /// </summary>
+    /// <param name="context">The output context that determines where generated files are written.</param>
+    #region GroupOpacity
+    internal static void RenderingGroupOpacity(ExampleContext context)
+    {
+        using var bitmap = ExampleSupport.NewCanvas(720, 300, Color.White);
+        using var graphics = Graphics.FromImage(bitmap);
+        using var navy = new SolidBrush(Color.DarkBlue);
+        using var navyHalf = new SolidBrush(Color.FromArgb(128, Color.DarkBlue));
+
+        // Left: each shape at half opacity, so the overlap is darker.
+        graphics.FillRectangle(navyHalf, 50, 60, 170, 170);
+        graphics.FillRectangle(navyHalf, 130, 90, 170, 170);
+
+        // Right: the two shapes drawn into a layer that is composited at half opacity, so the overlap is not darker.
+        graphics.BeginLayer(new LayerOptions { Opacity = 0.5f });
+        graphics.FillRectangle(navy, 410, 60, 170, 170);
+        graphics.FillRectangle(navy, 490, 90, 170, 170);
+        graphics.EndLayer();
+
+        ExampleSupport.Save(bitmap, context, "GroupOpacity-layer.png", ImageFormat.Png);
+    }
+    #endregion
+
+    /// <summary>
     /// Applies a clipping region while drawing, then resets the clip to show the scope of clipping.
     /// </summary>
     /// <param name="context">The output context that determines where generated files are written.</param>

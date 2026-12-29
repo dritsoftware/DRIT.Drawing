@@ -77,12 +77,11 @@ namespace DRIT.Drawing.Tests
             var p = new GraphicsPath();
             p.AddLine(0, 0, 100, 0);
             p.AddLine(100, 0, 100, 100);
-            // Second AddLine: pt1 gets Line, pt2 gets Line → 4 points total
-            Assert.AreEqual(4, p.PointCount);
+            // GDI+ does not repeat the join point when the second line starts where the figure ends: 3 points
+            Assert.AreEqual(3, p.PointCount);
             Assert.AreEqual((byte)PathPointType.Start, p.PathTypes[0]);
             Assert.AreEqual((byte)PathPointType.Line,  p.PathTypes[1]);
             Assert.AreEqual((byte)PathPointType.Line,  p.PathTypes[2]);
-            Assert.AreEqual((byte)PathPointType.Line,  p.PathTypes[3]);
         }
 
         [TestMethod]

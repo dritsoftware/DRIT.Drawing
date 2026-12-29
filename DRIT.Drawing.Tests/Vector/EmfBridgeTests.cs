@@ -421,7 +421,8 @@ namespace DRIT.Drawing.Tests.Vector
             VectorScenePlayer.Play(scene, ctx);
             var doc = ctx.ToDocument();
 
-            bool hasCreatePen = doc.EmfRecords.Any(r => r is EMR_CREATEPEN);
+            // a pen with the default flat ends and mitered joins is a geometric pen (CreatePen could only make round ends and joins)
+            bool hasCreatePen = doc.EmfRecords.Any(r => r is EMR_CREATEPEN || r is EMR_EXTCREATEPEN);
             bool hasCreateBrush = doc.EmfRecords.Any(r => r is EMR_CREATEBRUSHINDIRECT);
             bool hasSelectObject = doc.EmfRecords.Any(r => r is EMR_SELECTOBJECT);
 
@@ -434,7 +435,7 @@ namespace DRIT.Drawing.Tests.Vector
         public void Vdm_ToEmf_WritesLoadableAlignedEmf()
         {
             using var recording = CreateRecording(50, 40, out var scene);
-            using var pen = new Pen(Color.Red, 2f);
+            using var pen = new Pen(Color.Red, 1f); // a hairline has no visible ends or joins: CreatePen makes it
             recording.DrawLine(pen, 4, 5, 35, 25);
 
             using var context = new EmfDrawingContext(50, 40);
@@ -889,9 +890,34 @@ namespace DRIT.Drawing.Tests.Vector
                 record.Flags == 0x0002 && record.DataSize == 4));
             Assert.IsTrue(records.Any(record =>
                 record.Type == (ushort)DRIT.Drawing.Metafile.EmfPlus.Enumerations.RecordType.EmfPlusSetInterpolationMode &&
-                record.Flags == 0x0006));
+                record.Flags == 0x0003)); // Bilinear, the default of a Graphics, in the numbering of GDI+
             Assert.IsTrue(records.Any(record =>
                 record.Type == (ushort)DRIT.Drawing.Metafile.EmfPlus.Enumerations.RecordType.EmfPlusGetDC));
+        }
+
+        [DataTestMethod]
+        [DataRow(InterpolationMode.Default, 0)]
+        [DataRow(InterpolationMode.Low, 1)]
+        [DataRow(InterpolationMode.High, 2)]
+        [DataRow(InterpolationMode.Bilinear, 3)]
+        [DataRow(InterpolationMode.Bicubic, 4)]
+        [DataRow(InterpolationMode.NearestNeighbor, 5)]
+        [DataRow(InterpolationMode.HighQualityBilinear, 6)]
+        [DataRow(InterpolationMode.HighQualityBicubic, 7)]
+        public void TheInterpolationModeOfAnEmfPlusFile_HasTheNumberThatGdiPlusWrites(InterpolationMode mode, int expected)
+        {
+            // the numbers are those of the InterpolationMode enumeration, as GDI+ records them (NearestNeighbor 5, HighQualityBicubic 7)
+            using var recording = CreateRecording(40, 40, out var scene);
+            recording.InterpolationMode = mode;
+
+            using var context = new EmfDrawingContext(40, 40, 96f, 96f, 16f);
+            VectorScenePlayer.Play(scene, context);
+            var comments = EmfPlusTestDiagnostics.Decode(new MetafileReader().Read(SerializeEmfDocument(context.ToDocument())));
+
+            var written = comments.SelectMany(records => records)
+                .Where(record => record.Type == (ushort)DRIT.Drawing.Metafile.EmfPlus.Enumerations.RecordType.EmfPlusSetInterpolationMode)
+                .Select(record => (int)record.Flags).ToList();
+            Assert.AreEqual(expected, written.Last());
         }
 
         [TestMethod]
@@ -919,7 +945,7 @@ namespace DRIT.Drawing.Tests.Vector
                 record.Flags == 5));
             Assert.IsTrue(records.Any(record =>
                 record.Type == (ushort)DRIT.Drawing.Metafile.EmfPlus.Enumerations.RecordType.EmfPlusSetInterpolationMode &&
-                record.Flags == 5));
+                record.Flags == 4)); // Bicubic
             Assert.IsTrue(records.Any(record =>
                 record.Type == (ushort)DRIT.Drawing.Metafile.EmfPlus.Enumerations.RecordType.EmfPlusSetPageTransform &&
                 record.Flags == 3 && record.DataSize == 4));
@@ -1605,7 +1631,7 @@ namespace DRIT.Drawing.Tests.Vector
             for (int x = 0; x < 8; x++)
             {
                 var expected = HatchRenderer.Sample(hatch, x, y);
-                int offset = y * stride + x * 4;
+                int offset = (7 - y) * stride + x * 4; // the bitmap has a positive height: its first row is the bottom one
                 Assert.AreEqual(expected.B, pattern.Bits[offset], $"Blue channel mismatch at ({x},{y}).");
                 Assert.AreEqual(expected.G, pattern.Bits[offset + 1], $"Green channel mismatch at ({x},{y}).");
                 Assert.AreEqual(expected.R, pattern.Bits[offset + 2], $"Red channel mismatch at ({x},{y}).");

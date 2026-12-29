@@ -16,6 +16,11 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.ObjectRecordTypes
         /// </summary>
         public ushort ObjectIndex;
 
+        public META_DELETEOBJECT()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_DELETEOBJECT;
+        }
+
         public override void Read(BinaryReader reader)
         {
             this.ObjectIndex = reader.ReadUInt16();

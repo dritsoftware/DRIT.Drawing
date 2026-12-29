@@ -17,7 +17,8 @@ namespace DRIT.Drawing.Text
             Font               defaultFont,
             RichTextOptions?   rich,
             StringFormat       sf,
-            FontFallbackChain? chain)
+            FontFallbackChain? chain,
+            bool               gdiPlusParagraphDirection = false)
         {
             if (text == null) throw new ArgumentNullException(nameof(text));
             if (defaultFont == null) throw new ArgumentNullException(nameof(defaultFont));
@@ -38,9 +39,10 @@ namespace DRIT.Drawing.Text
             }
 
             // ── 2. Bidi on the full string ─────────────────────────────────
+            // GDI+ lays a string out left to right unless DirectionRightToLeft is set; rich text picks the direction from the first strong character
             var paraDir = (sf.FormatFlags & StringFormatFlags.DirectionRightToLeft) != 0
                 ? BidiParagraphDirection.RTL
-                : BidiParagraphDirection.Auto;
+                : gdiPlusParagraphDirection ? BidiParagraphDirection.LTR : BidiParagraphDirection.Auto;
 
             int baseLevel = BidiAlgorithm.GetLevels(text, paraDir, out int[] levels);
 
@@ -84,15 +86,26 @@ namespace DRIT.Drawing.Text
                 for (int k = 0; k < br.Text.Length; k++)
                 {
                     uint cp = CodePointAt(br.Text, k);
-                    var family = resolver.ResolveFamily(cp);
+
+                    // an emoji sequence (a flag, a skin tone, a family) stays in one run, in a font that has all of it
+                    int sequence = EmojiSequences.LengthAt(br.Text, k);
+                    var family = sequence > 0
+                        ? ResolveSequenceFamily(resolver, br, k, sequence, chain, fallbackEnabled, cp)
+                        : resolver.ResolveFamily(cp);
                     if (family != curFamily)
                     {
                         if (k > segStart)
                         {
-                            finalRuns.Add(MakeRun(br, segStart, k, curFamily));
+                            finalRuns.Add(MakeRun(br, segStart, k, curFamily, text));
                         }
                         curFamily = family;
                         segStart = k;
+                    }
+
+                    if (sequence > 0)
+                    {
+                        k += sequence - 1;
+                        continue;
                     }
 
                     // Advance past low surrogate
@@ -102,11 +115,55 @@ namespace DRIT.Drawing.Text
 
                 if (segStart < br.Text.Length)
                 {
-                    finalRuns.Add(MakeRun(br, segStart, br.Text.Length, curFamily));
+                    finalRuns.Add(MakeRun(br, segStart, br.Text.Length, curFamily, text));
                 }
             }
 
             return finalRuns;
+        }
+
+        // The family for an emoji sequence: the font of the text when it has every part, then an emoji font of the chain that has, then whatever
+        // the first character falls back to.
+        private static FontFamily ResolveSequenceFamily(
+            FontFallbackResolver resolver,
+            (string Text, Font Font, Brush? Brush, int BidiLevel, int Start) br,
+            int start, int length, FontFallbackChain? chain, bool fallbackEnabled, uint firstCodePoint)
+        {
+            var first = resolver.ResolveFamily(firstCodePoint);
+            if (!fallbackEnabled)
+                return first;
+
+            var style = br.Font.Style;
+            // a variation selector 16 asks for the colour form, which only an emoji font has
+            bool colourForm = br.Text.IndexOf('\uFE0F', start, length) >= 0
+                && br.Font.FontFamily.Name.IndexOf("Emoji", StringComparison.OrdinalIgnoreCase) < 0;
+            if (!colourForm && HasAllParts(br.Font.FontFamily, style, br.Text, start, length))
+                return br.Font.FontFamily;
+            if (chain != null)
+                foreach (var candidate in chain.Families)
+                    if (candidate.Name.IndexOf("Emoji", StringComparison.OrdinalIgnoreCase) >= 0
+                        && HasAllParts(candidate, style, br.Text, start, length))
+                        return candidate;
+            if (colourForm && HasAllParts(br.Font.FontFamily, style, br.Text, start, length))
+                return br.Font.FontFamily;
+            return first;
+        }
+
+        private static bool HasAllParts(FontFamily family, FontStyle style, string text, int start, int length)
+        {
+            var face = family.GetFontFace(style);
+            if (face == null)
+                return false;
+            for (int k = start; k < start + length;)
+            {
+                uint cp = CodePointAt(text, k);
+                k += cp > 0xFFFF ? 2 : 1;
+                if (cp == 0x200D || cp == 0xFE0F || cp == 0xFE0E)
+                    continue;
+                if (!face.Encoding.HasGlyph(cp))
+                    return false;
+            }
+            return true;
         }
 
         internal static int GetBaseLevel(string text, StringFormat sf)
@@ -158,12 +215,18 @@ namespace DRIT.Drawing.Text
 
         private static ResolvedRun MakeRun(
             (string Text, Font Font, Brush? Brush, int BidiLevel, int Start) br,
-            int segStart, int segEnd, FontFamily family)
+            int segStart, int segEnd, FontFamily family, string fullText)
         {
             var subText = br.Text.Substring(segStart, segEnd - segStart);
             var font = family == br.Font.FontFamily
                 ? br.Font
                 : new Font(family, br.Font.Size, br.Font.Style, br.Font.Unit);
+            if (ArabicShaper.NeedsShaping(subText, 0, subText.Length))
+            {
+                var face = font.FontFamily.GetFontFace(font.Style);
+                subText = ArabicShaper.Shape(fullText, br.Start + segStart, subText.Length,
+                    c => face != null && face.Encoding.DecodeToGid(c) != null);
+            }
             return new ResolvedRun(
                 subText, font, br.Brush, br.BidiLevel, br.Start + segStart);
         }

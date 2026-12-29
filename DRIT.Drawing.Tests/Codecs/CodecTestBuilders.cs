@@ -40,7 +40,14 @@ internal static class CodecTestBuilders
     public static Bitmap Decode(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
-        return new Bitmap(stream);
+        return new Bitmap(stream, ImageDecodeLimits.Default);
+    }
+
+    /// <summary>Decodes with <see cref="ImageLoadOptions.Strict"/> as asked.</summary>
+    public static Bitmap Decode(byte[] bytes, bool strict)
+    {
+        using var stream = new MemoryStream(bytes);
+        return new Bitmap(stream, new ImageLoadOptions { Strict = strict });
     }
 
     public static void AssertSamePixels(Bitmap expected, Bitmap actual, string context = "")

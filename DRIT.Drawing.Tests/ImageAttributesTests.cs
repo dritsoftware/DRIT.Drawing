@@ -49,22 +49,22 @@ namespace DRIT.Drawing.Tests
         // ── ImageAttributes — gamma ───────────────────────────────────────────
 
         [TestMethod]
-        public void ImageAttributes_Gamma_LightensMidGrey()
+        public void ImageAttributes_Gamma_RaisesChannelToThePowerOfGamma()
         {
             // Mid-grey source
             using var src = new Bitmap(1, 1);
             src.SetPixel(0, 0, Color.FromArgb(255, 128, 128, 128));
 
             using var attrs = new ImageAttributes();
-            attrs.SetGamma(2.2f); // inverse-gamma = 1/2.2 ≈ 0.454 → lightens mid-grey
+            attrs.SetGamma(2.2f); // each channel becomes value^gamma, so a gamma above 1 darkens
 
             using var dst = new Bitmap(1, 1);
             using var g = Graphics.FromImage(dst);
             g.DrawImage(src, new RectangleF(0, 0, 1, 1), new RectangleF(0, 0, 1, 1), GraphicsUnit.Pixel, attrs);
 
             Color p = dst.GetPixel(0, 0);
-            // pow(128/255, 1/2.2) ≈ 0.735 → ~187
-            Assert.IsTrue(p.R > 160, $"Gamma-corrected R should be > 160, got {p.R}.");
+            // System.Drawing 8.0 gives 56 (255 * (128/255)^2.2).
+            Assert.AreEqual(56, p.R);
         }
 
         // ── ImageAttributes — color matrix (grayscale) ────────────────────────

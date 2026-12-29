@@ -116,6 +116,53 @@ namespace DRIT.Drawing.Tests
         }
 
         [TestMethod]
+        public void Icon_CopyConstructor_WithAnotherSize_ScalesTheImage()
+        {
+            using var ms   = new MemoryStream(Make2x2RedIcoBytes());
+            using var orig = new Icon(ms);
+            using var big  = new Icon(orig, 8, 6);
+
+            Assert.AreEqual(8, big.Width);
+            Assert.AreEqual(6, big.Height);
+            using var bitmap = big.ToBitmap();
+            var centre = bitmap.GetPixel(4, 3);
+            Assert.IsTrue(centre.R > 240 && centre.G < 10 && centre.B < 10 && centre.A == 255, $"a red icon stays red: {centre}");
+            Assert.AreEqual(2, orig.Width, "the original is not changed");
+
+            // zero or less keeps that side
+            using var keepHeight = new Icon(orig, 5, 0);
+            Assert.AreEqual(5, keepHeight.Width);
+            Assert.AreEqual(2, keepHeight.Height);
+            using var keepBoth = new Icon(orig, new DRIT.Drawing.Geometry.Size(0, -1));
+            Assert.AreEqual(orig.Size, keepBoth.Size);
+        }
+
+        [DataTestMethod]
+        [DataRow(48, 48)]
+        [DataRow(255, 255)]
+        [DataRow(256, 0)]
+        [DataRow(300, 0)]
+        public void Icon_Save_WritesTheSizeInTheDirectory_AndZeroFor256OrMore(int size, int directoryByte)
+        {
+            // The directory entry is one byte per side and 0 means 256; it used to say 255 for a 256 x 256 icon.
+            using var bitmap = new Bitmap(size, size, DRIT.Drawing.Enums.PixelFormat.Format32bppArgb);
+            using var icon = new Icon(bitmap);
+            using var ms = new MemoryStream();
+            icon.Save(ms);
+            byte[] file = ms.ToArray();
+            Assert.AreEqual(directoryByte, file[6], "width byte");
+            Assert.AreEqual(directoryByte, file[7], "height byte");
+
+            if (size <= 256)
+            {
+                ms.Position = 0;
+                using var back = new Icon(ms);
+                Assert.AreEqual(size, back.Width);
+                Assert.AreEqual(size, back.Height);
+            }
+        }
+
+        [TestMethod]
         public void Icon_CopyConstructor_Size_CreatesIndependentIcon()
         {
             using var ms   = new MemoryStream(Make2x2RedIcoBytes());

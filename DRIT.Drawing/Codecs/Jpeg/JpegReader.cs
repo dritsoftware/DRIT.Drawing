@@ -125,11 +125,33 @@ namespace DRIT.Drawing.Codecs.Jpeg
         /// some cameras and seen in truncated downloads) ends the scan instead of being an error.
         /// </param>
         public IReadOnlyList<byte[]> ReadEntropySegments(int maxSegments = int.MaxValue, bool allowMissingEoi = false)
+            => ScanEntropySegments(maxSegments, allowMissingEoi, keep: true)!;
+
+        /// <summary>
+        /// The number (0 to 7) of the restart marker that began each segment of the last <see cref="ReadEntropySegments"/>
+        /// (-1 for the first segment). When <c>allowMissingEoi</c> is true, markers that are not in sequence are recorded
+        /// here instead of being refused, so that the decoder can resynchronise as libjpeg does.
+        /// </summary>
+        public IReadOnlyList<int> SegmentMarkers => _segmentMarkers;
+
+        private readonly List<int> _segmentMarkers = new List<int>();
+
+        /// <summary>
+        /// Passes over the entropy-coded data of a scan that is not going to be decoded, to the next non-restart marker, without keeping it
+        /// (the checks on restart markers are the same as when the data is read).
+        /// </summary>
+        public void SkipEntropyData(int maxSegments = int.MaxValue, bool allowMissingEoi = false)
+            => ScanEntropySegments(maxSegments, allowMissingEoi, keep: false);
+
+        private List<byte[]>? ScanEntropySegments(int maxSegments, bool allowMissingEoi, bool keep)
         {
             if (!_stream.CanSeek)
                 throw new NotSupportedException("Entropy segment reading requires a seekable stream.");
 
             var segments = new List<byte[]>();
+            _segmentMarkers.Clear();
+            _segmentMarkers.Add(-1);
+            int segmentCount = 0;
             using var ms = new MemoryStream();
             int expectedRestart = 0;
             while (true)
@@ -144,7 +166,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
 
                 if (b != 0xFF)
                 {
-                    ms.WriteByte((byte)b);
+                    if (keep)
+                        ms.WriteByte((byte)b);
                     continue;
                 }
 
@@ -159,7 +182,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 // Stuffed entropy byte.
                 if (next == 0x00)
                 {
-                    ms.WriteByte(0xFF);
+                    if (keep)
+                        ms.WriteByte(0xFF);
                     continue;
                 }
 
@@ -179,11 +203,16 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 if (next >= 0xD0 && next <= 0xD7)
                 {
                     // A restart interval holds at least one MCU, so the frame geometry bounds the count.
-                    CodecValidation.ValidateCount(segments.Count + 1, maxSegments, "JPEG restart interval count");
-                    segments.Add(ms.ToArray());
-                    ms.SetLength(0);
-                    if (next != 0xD0 + expectedRestart)
+                    CodecValidation.ValidateCount(segmentCount + 1, maxSegments, "JPEG restart interval count");
+                    segmentCount++;
+                    if (keep)
+                    {
+                        segments.Add(ms.ToArray());
+                        ms.SetLength(0);
+                    }
+                    if (next != 0xD0 + expectedRestart && !allowMissingEoi)
                         throw new InvalidDataException($"Unexpected JPEG restart marker RST{next - 0xD0}; expected RST{expectedRestart}.");
+                    _segmentMarkers.Add(next - 0xD0);
                     expectedRestart = (expectedRestart + 1) & 7;
                     continue;
                 }
@@ -194,6 +223,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
             }
 
         EndOfData:
+            if (!keep)
+                return null;
             segments.Add(ms.ToArray());
             return segments;
         }

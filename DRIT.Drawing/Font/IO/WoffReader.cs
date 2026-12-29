@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.IO.Compression;
 
 namespace DRIT.Drawing.Font.IO
 {
@@ -120,17 +119,8 @@ namespace DRIT.Drawing.Font.IO
             int start  = hasZlibHeader ? offset + 2 : offset;
             int length = compLen - (hasZlibHeader ? 2 : 0);
 
-            using var ms      = new MemoryStream(data, start, length);
-            using var deflate = new DeflateStream(ms, CompressionMode.Decompress);
-
             var result    = new byte[origLen];
-            int totalRead = 0;
-            while (totalRead < origLen)
-            {
-                int n = deflate.Read(result, totalRead, origLen - totalRead);
-                if (n == 0) break;
-                totalRead += n;
-            }
+            int totalRead = DRIT.Drawing.Codecs.Deflate.Inflater.InflateInto(data, start, length, result, origLen, out _);
 
             if (totalRead != origLen)
                 throw new InvalidOperationException(

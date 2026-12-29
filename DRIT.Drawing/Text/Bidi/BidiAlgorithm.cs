@@ -432,23 +432,11 @@ namespace DRIT.Drawing.Text.Bidi
                 while (i < len && IsNeutral(types[i])) i++;
                 int end = i;
 
-                BidiCharacterType? left = LeftStrongOrNumber(types, start);
-                BidiCharacterType? right = RightStrongOrNumber(types, end);
-
-                BidiCharacterType resolved;
-                if (left.HasValue && right.HasValue)
-                {
-                    if (left == right)
-                        resolved = left.Value;
-                    else
-                        resolved = baseLevel == 0 ? BidiCharacterType.L : BidiCharacterType.R;
-                }
-                else if (left.HasValue)
-                    resolved = left.Value;
-                else if (right.HasValue)
-                    resolved = right.Value;
-                else
-                    resolved = baseLevel == 0 ? BidiCharacterType.L : BidiCharacterType.R;
+                // the start and the end of the paragraph count as the embedding direction (sos and eos)
+                BidiCharacterType embedding = baseLevel == 0 ? BidiCharacterType.L : BidiCharacterType.R;
+                BidiCharacterType left = LeftStrongOrNumber(types, start) ?? embedding;
+                BidiCharacterType right = RightStrongOrNumber(types, end) ?? embedding;
+                BidiCharacterType resolved = left == right ? left : embedding;
 
                 for (int j = start; j < end; j++)
                     types[j] = resolved;

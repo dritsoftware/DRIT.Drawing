@@ -13,6 +13,22 @@ namespace DRIT.Drawing.Codecs.Jpeg
         private readonly HuffmanTable?[] _acTables;
         private readonly int _restartInterval;
 
+        /// <summary>Edge of the decoded block in samples: 8 for the full size, 4, 2 or 1 for a reduced decode.</summary>
+        public int BlockSize { get; set; } = 8;
+
+        /// <summary>
+        /// When true (the lenient default of the library), a scan that is cut short or damaged is decoded as far as it goes, as libjpeg
+        /// and the browsers do: the blocks that could not be read stay mid-grey (all coefficients zero), the decoder resynchronises at the
+        /// next restart marker, and <see cref="Warnings"/> says so. When false any such defect is an exception.
+        /// </summary>
+        public bool Lenient { get; set; }
+
+        /// <summary>What was left out in lenient mode.</summary>
+        public List<string> Warnings { get; } = new List<string>();
+
+        /// <summary>The number of the restart marker that began each segment (-1 for the first), as <see cref="JpegReader.SegmentMarkers"/>; null when in sequence.</summary>
+        public IReadOnlyList<int>? SegmentMarkers { get; set; }
+
         public EntropyDecoder(
             FrameHeader frame,
             ScanHeader scan,
@@ -58,12 +74,14 @@ namespace DRIT.Drawing.Codecs.Jpeg
             {
                 int h = _frame.Components[i].HSampling;
                 int v = _frame.Components[i].VSampling;
-                int width = mcuCountX * h * 8;
-                int height = mcuCountY * v * 8;
+                int width = mcuCountX * h * BlockSize;
+                int height = mcuCountY * v * BlockSize;
                 planeWidths[i] = width;
                 planeHeights[i] = height;
                 int planeLength = CodecValidation.CheckedBufferLength(checked((long)width * height), "JPEG component plane");
                 planes[i] = new byte[planeLength];
+                if (Lenient)
+                    { byte[] grey = planes[i]; for (int g = 0; g < grey.Length; g++) grey[g] = 128; } // a block that is never decoded is the grey of zero coefficients
             }
 
             var scanToFrame = new int[_scan.Components.Length];
@@ -88,7 +106,9 @@ namespace DRIT.Drawing.Codecs.Jpeg
             var dcPredictors = new int[componentCount];
             var coeffs = new int[64];
             var blockPixels = new byte[64];
+            int n = BlockSize;
             int decodedMcus = 0;
+            int decodedGood = 0;
 
             // A scan with a single component is non-interleaved: its MCU is one block, in raster order, over the
             // component's own ceil(width/8) x ceil(height/8) grid, whatever sampling factors the frame declares.
@@ -102,8 +122,33 @@ namespace DRIT.Drawing.Codecs.Jpeg
             }
             int totalMcus = scanMcuCountX * scanMcuCountY;
 
+            int interval = -1;          // the restart interval that the segment being decoded holds
+            int segmentIndex = -1;
+            int firstFailure = -1;      // the first MCU that could not be decoded in lenient mode
+            Exception? failure = null;
             foreach (byte[] entropySegment in entropySegments)
             {
+                segmentIndex++;
+                if (Lenient && _restartInterval > 0 && SegmentMarkers != null && segmentIndex > 0 && segmentIndex < SegmentMarkers.Count)
+                {
+                    // libjpeg's resynchronisation: a marker one or two ahead of the expected one means the data of that many
+                    // intervals is lost; one or two behind is a stale marker whose data is dropped; anything else is taken as it is.
+                    int distance = (SegmentMarkers[segmentIndex] - (interval & 7) + 8) & 7;
+                    if (distance == 6 || distance == 7)
+                        continue;
+                    interval += 1 + (distance == 1 || distance == 2 ? distance : 0);
+                }
+                else
+                    interval++;
+
+                int segmentFirst = _restartInterval > 0 ? interval * _restartInterval : 0;
+                if (Lenient)
+                {
+                    if (segmentFirst >= totalMcus)
+                        break;
+                    decodedMcus = segmentFirst;
+                }
+
                 var reader = new BitReader(entropySegment);
                 int segmentMcuCount = _restartInterval > 0
                     ? Math.Min(_restartInterval, totalMcus - decodedMcus)
@@ -113,6 +158,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 {
                     int mcuX = decodedMcus % scanMcuCountX;
                     int mcuY = decodedMcus / scanMcuCountX;
+                    try
+                    {
                     for (int scanIndex = 0; scanIndex < _scan.Components.Length; scanIndex++)
                     {
                         int frameIndex = scanToFrame[scanIndex];
@@ -135,30 +182,57 @@ namespace DRIT.Drawing.Codecs.Jpeg
                             {
                                 DecodeBlock(reader, dcTable, acTable, ref dcPredictors[frameIndex], coeffs);
                                 Dequantize(coeffs, quant.Coefficients);
-                                IdctTransform.TransformBlock(coeffs, blockPixels);
+                                IdctTransform.TransformReducedBlock(coeffs, n, blockPixels);
 
-                                int dstX = (mcuX * hSamples + h) * 8;
-                                int dstY = (mcuY * vSamples + v) * 8;
+                                int dstX = (mcuX * hSamples + h) * n;
+                                int dstY = (mcuY * vSamples + v) * n;
                                 WriteBlock(
                                     planes[frameIndex],
                                     planeWidths[frameIndex],
                                     planeHeights[frameIndex],
                                     blockPixels,
                                     dstX,
-                                    dstY);
+                                    dstY,
+                                    n);
                             }
                         }
+                    }
+                    }
+                    catch (Exception ex) when (Lenient && (ex is InvalidDataException || ex is EndOfStreamException))
+                    {
+                        // The rest of this interval cannot be trusted; it stays grey and the next restart marker resynchronises.
+                        if (firstFailure < 0)
+                        {
+                            firstFailure = decodedMcus;
+                            failure = ex;
+                        }
+                        decodedMcus = Math.Min(totalMcus, decodedMcus + (segmentMcuCount - segmentMcu));
+                        decodedGood += segmentMcu;
+                        goto NextSegment;
                     }
 
                     decodedMcus++;
                 }
 
+                decodedGood += segmentMcuCount;
+            NextSegment:
                 if (_restartInterval > 0 && decodedMcus < totalMcus)
                     Array.Clear(dcPredictors, 0, dcPredictors.Length);
 
             }
 
-            if (decodedMcus != totalMcus)
+            if (Lenient)
+            {
+                // A file that ends before the first block (only headers) is a grey picture, as in libjpeg; damaged data in the
+                // first block, with nothing before it, is not a picture.
+                if (decodedGood == 0 && totalMcus > 0 && !(failure == null || failure is EndOfStreamException || failure.InnerException is EndOfStreamException || failure.Message.Contains("Unexpected end")))
+                    throw failure != null
+                        ? new InvalidDataException("The JPEG scan holds no readable data: " + failure.Message, failure)
+                        : new InvalidDataException("JPEG entropy data ended before all MCUs were decoded.");
+                if (decodedGood < totalMcus)
+                    Warnings.Add($"The JPEG scan is cut short or damaged{(failure != null ? " (" + failure.Message.TrimEnd('.') + ")" : "")}: {decodedGood} of {totalMcus}  blocks (MCUs) were read and the rest of the picture is grey.");
+            }
+            else if (decodedMcus != totalMcus)
                 throw new InvalidDataException("JPEG entropy data ended before all MCUs were decoded.");
 
             return new EntropyDecodeResult(
@@ -253,17 +327,18 @@ namespace DRIT.Drawing.Codecs.Jpeg
             int planeHeight,
             byte[] block,
             int dstX,
-            int dstY)
+            int dstY,
+            int n)
         {
-            for (int y = 0; y < 8; y++)
+            for (int y = 0; y < n; y++)
             {
                 int py = dstY + y;
                 if ((uint)py >= (uint)planeHeight)
                     continue;
 
-                int srcRow = y * 8;
+                int srcRow = y * n;
                 int dstRow = py * planeWidth;
-                for (int x = 0; x < 8; x++)
+                for (int x = 0; x < n; x++)
                 {
                     int px = dstX + x;
                     if ((uint)px >= (uint)planeWidth)

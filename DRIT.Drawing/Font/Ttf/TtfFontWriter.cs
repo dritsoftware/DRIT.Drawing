@@ -192,6 +192,12 @@ namespace DRIT.Drawing.Font.Ttf
                 Add(result, "CBDT", t.CbdtTable.RawBytes);
             }
             if (t.SvgTable  != null) Add(result, "SVG ", t.SvgTable.RawBytes);
+            if (t.ColorTable != null)
+            {
+                Add(result, "COLR", t.ColorTable.ColrBytes);
+                Add(result, "CPAL", t.ColorTable.CpalBytes);
+            }
+            if (t.SbixTable != null) Add(result, "sbix", t.SbixTable.RawBytes);
 
             // Sort ascending by tag (ASCII order) — sfnt spec requirement.
             result.Sort((a, b) => string.Compare(a.Tag, b.Tag, StringComparison.Ordinal));

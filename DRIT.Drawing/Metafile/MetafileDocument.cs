@@ -61,5 +61,8 @@ namespace DRIT.Drawing.Metafile
         internal META_PLACEABLE? PlaceableHeader { get; set; }
 
         internal bool InvertWmfYAxis { get; set; }
+
+        /// <summary>The bytes of a file that holds an EMF+ stream without an EMF around it (the records are decoded again by the player).</summary>
+        internal byte[]? RawEmfPlus { get; set; }
     }
 }

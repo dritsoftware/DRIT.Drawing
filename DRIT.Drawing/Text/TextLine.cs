@@ -13,6 +13,9 @@ namespace DRIT.Drawing.Text
         public float         Width      { get; set; }
         public float         LineHeight { get; set; }
 
+        /// <summary>The width of the line with the advances GDI+ breaks lines by (3 % wider than drawn); equals <see cref="Width"/> unless the layout was made for GDI+ breaking.</summary>
+        internal float       BreakWidth { get; set; }
+
         internal bool         IsLastLineOfParagraph { get; set; } = true;
         internal bool         TokenizeNativeText { get; set; }
         internal float        ExtraCharacterSpacing { get; set; }

@@ -165,7 +165,7 @@ namespace DRIT.Drawing.Vector.Svg
             var path = new GraphicsPath();
             if (points.Length >= 2)
             {
-                path.AddLines(points);
+                path.AddLinesCore(points);
                 if (close)
                     path.CloseFigure();
             }

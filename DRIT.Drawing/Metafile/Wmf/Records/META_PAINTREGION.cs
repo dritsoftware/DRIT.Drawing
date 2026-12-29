@@ -15,6 +15,11 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
         /// </summary>
                 public ushort Region;
 
+        public META_PAINTREGION()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_PAINTREGION;
+        }
+
         public override void Read(BinaryReader reader)
         {
             Region = reader.ReadUInt16();

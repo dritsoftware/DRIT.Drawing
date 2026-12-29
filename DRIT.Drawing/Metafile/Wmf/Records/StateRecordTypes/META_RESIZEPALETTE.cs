@@ -1,16 +1,26 @@
-﻿namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
+namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
 {
-    /// <summary>
-    ///     The META_RESIZEPALETTE record redefines the size of the logical palette that is defined in the playback device context.
-    /// </summary>
-    /// <remarks>
-    ///     2.3.5.9 META_RESIZEPALETTE Record
-    /// </remarks>
+    using System.IO;
+    using DRIT.Drawing.Metafile.Wmf.Enumerations;
+
+    /// <summary>Redefines the size of the logical palette that is selected (MS-WMF 2.3.5.9).</summary>
     internal class META_RESIZEPALETTE : Record
     {
-        /// <summary>
-        ///     Defines the number of entries in the logical palette.
-        /// </summary>
         public ushort NumberOfEntries;
+
+        public META_RESIZEPALETTE()
+        {
+            Header.RecordFunction = RecordType.META_RESIZEPALETTE;
+        }
+
+        public override void Read(BinaryReader reader)
+        {
+            NumberOfEntries = reader.ReadUInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(NumberOfEntries);
+        }
     }
 }

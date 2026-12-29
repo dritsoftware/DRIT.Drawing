@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using DRIT.Drawing.Enums;
 using DRIT.Drawing.Colors;
 using DRIT.Drawing.Imaging;
 
@@ -19,11 +21,27 @@ namespace DRIT.Drawing.Codecs.Jpeg
             double[] yPlane = new double[width * height];
             double[] cbPlane = new double[width * height];
             double[] crPlane = new double[width * height];
-            BuildYCbCrPlanes(bmp, yPlane, cbPlane, crPlane);
+            int? background = GetBackground(parameters);
+            if (background.HasValue && PixelExport.HasAlpha(bmp))
+                BuildYCbCrPlanes(PixelExport.ToStraightBgra(bmp), background.Value, width, height, yPlane, cbPlane, crPlane);
+            else if (bmp._format == PixelFormat.Format16bppGrayScale || bmp._format == PixelFormat.Format48bppRgb
+                     || bmp._format == PixelFormat.Format64bppArgb || bmp._format == PixelFormat.Format64bppPArgb)
+            {
+                // pixels with 16-bit samples cannot be read one by one: the colours are taken at 8 bits and the alpha, as for any other format, is dropped
+                byte[] opaque = PixelExport.ToStraightBgra(bmp);
+                for (int i = 3; i < opaque.Length; i += 4) opaque[i] = 255;
+                BuildYCbCrPlanes(opaque, 0, width, height, yPlane, cbPlane, crPlane);
+            }
+            else
+                BuildYCbCrPlanes(bmp, yPlane, cbPlane, crPlane);
 
             Quantizer quantizer = Quantizer.Create(quality);
             var writer = new JpegWriter(stream);
-            writer.WriteHeaders(width, height, quantizer);
+            // a picture of grey pixels that carries a grey ICC profile is written with one channel, so the profile still fits the file
+            bool grayscale = !(background.HasValue && PixelExport.HasAlpha(bmp)) && ImageMetadata.IsGrayWithGrayProfile(bmp);
+            var omitted = new List<string>();
+            writer.WriteHeaders(width, height, quantizer, ImageMetadata.JpegSegments(bmp, grayscale, omitted), bmp._dpiX, bmp._dpiY, grayscale);
+            bmp.SetEncodeWarnings(omitted);
 
             var huffman = new HuffmanEncoder(stream);
             int blocksX = (width + 7) / 8;
@@ -41,6 +59,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 for (int blockX = 0; blockX < blocksX; blockX++)
                 {
                     EncodeBlock(yPlane, width, height, blockX, blockY, quantizer.LuminanceNatural, huffman, ref previousY, false, samples, dct, quantized);
+                    if (grayscale) continue;
                     EncodeBlock(cbPlane, width, height, blockX, blockY, quantizer.ChrominanceNatural, huffman, ref previousCb, true, samples, dct, quantized);
                     EncodeBlock(crPlane, width, height, blockX, blockY, quantizer.ChrominanceNatural, huffman, ref previousCr, true, samples, dct, quantized);
                 }
@@ -66,6 +85,33 @@ namespace DRIT.Drawing.Codecs.Jpeg
             }
 
             return quality;
+        }
+
+        private static int? GetBackground(EncoderParameters? parameters)
+        {
+            if (parameters?.Param == null)
+                return null;
+            foreach (EncoderParameter p in parameters.Param)
+                if (p != null && p.Encoder == Encoder.Background.Guid)
+                    return (int)p._valueLong;
+            return null;
+        }
+
+        /// <summary>Planes of a picture with alpha, composited onto <paramref name="background"/> in sRGB values as browsers do.</summary>
+        private static void BuildYCbCrPlanes(byte[] bgra, int background, int width, int height, double[] yPlane, double[] cbPlane, double[] crPlane)
+        {
+            int backR = (background >> 16) & 0xFF, backG = (background >> 8) & 0xFF, backB = background & 0xFF;
+            for (int i = 0; i < width * height; i++)
+            {
+                int a = bgra[i * 4 + 3];
+                double b = (bgra[i * 4] * a + backB * (255 - a) + 127) / 255;
+                double g = (bgra[i * 4 + 1] * a + backG * (255 - a) + 127) / 255;
+                double r = (bgra[i * 4 + 2] * a + backR * (255 - a) + 127) / 255;
+
+                yPlane[i] = Clamp(0.299 * r + 0.587 * g + 0.114 * b, 0.0, 255.0);
+                cbPlane[i] = Clamp(-0.168736 * r - 0.331264 * g + 0.5 * b + 128.0, 0.0, 255.0);
+                crPlane[i] = Clamp(0.5 * r - 0.418688 * g - 0.081312 * b + 128.0, 0.0, 255.0);
+            }
         }
 
         private static void BuildYCbCrPlanes(Bitmap bmp, double[] yPlane, double[] cbPlane, double[] crPlane)

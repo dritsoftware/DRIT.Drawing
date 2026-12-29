@@ -131,5 +131,21 @@ namespace DRIT.Drawing.Tests
             Assert.IsFalse(IsInk(bmp, 112, 62));
             Assert.IsFalse(IsInk(bmp, 112, 138));
         }
+    
+
+        [TestMethod]
+        public void TriangleCap_IsATriangleWithItsBaseAtTheEndPointAndItsTipHalfAWidthBeyond()
+        {
+            // 20 wide: the cap is 20 across at the end point (x = 100) and comes to a point at x = 90
+            using Bitmap bmp = DrawHorizontalLine(pen => { pen.StartCap = LineCap.Triangle; pen.EndCap = LineCap.Triangle; }, 20f);
+
+            Assert.IsTrue(IsInk(bmp, 99, 100), "at the base the cap is as wide as the line");
+            Assert.IsTrue(IsInk(bmp, 99, 92), "near the base the cap is almost as wide as the line");
+            Assert.IsFalse(IsInk(bmp, 92, 92), "narrowing towards the tip");
+            Assert.IsTrue(IsInk(bmp, 92, 100), "the tip is on the line");
+            Assert.IsFalse(IsInk(bmp, 89, 100), "and ends half a width beyond the end point");
+            Assert.IsFalse(IsInk(bmp, 80, 100), "not five half widths beyond it");
+            Assert.IsTrue(IsInk(bmp, 301, 100) && !IsInk(bmp, 311, 100), "the same at the other end");
+        }
     }
 }

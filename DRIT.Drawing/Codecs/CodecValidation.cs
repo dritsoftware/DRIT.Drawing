@@ -41,6 +41,34 @@ namespace DRIT.Drawing.Codecs
             public void Dispose() => _scopedLimits = _previous;
         }
 
+        // The reduced size the caller wants (ImageLoadOptions.DecodePixelWidth/Height) while a decode runs: a codec that can
+        // decode to a fraction of the size (JPEG) reads it and says what the full size was.
+        [ThreadStatic]
+        private static ReducedDecode? _reduced;
+
+        /// <summary>The reduced-size request of the decode in progress, or null.</summary>
+        internal static ReducedDecode? Reduced => _reduced;
+
+        internal static ReducedDecode? ReducedSizeScope(ImageLoadOptions options, out IDisposable scope)
+        {
+            ReducedDecode? request = options.HasDecodeSize ? new ReducedDecode(options) : null;
+            scope = new ReducedScope(request);
+            return request;
+        }
+
+        private sealed class ReducedScope : IDisposable
+        {
+            private readonly ReducedDecode? _previous;
+
+            public ReducedScope(ReducedDecode? request)
+            {
+                _previous = _reduced;
+                _reduced = request;
+            }
+
+            public void Dispose() => _reduced = _previous;
+        }
+
         /// <summary>
         /// Largest accepted metadata/ancillary payload (PNG chunks other than image data, ...).
         /// Image data is bounded by <see cref="MaxSourceBytes"/>; metadata never needs more than this.
@@ -110,5 +138,24 @@ namespace DRIT.Drawing.Codecs
             }
             return buffer.ToArray();
         }
+    }
+}
+
+namespace DRIT.Drawing.Codecs
+{
+    /// <summary>A request to decode to a reduced size, and the full size a codec found in the file when it honoured it.</summary>
+    internal sealed class ReducedDecode
+    {
+        public ReducedDecode(ImageLoadOptions options) { Options = options; }
+
+        public ImageLoadOptions Options { get; }
+
+        /// <summary>Set by a codec that decoded at 1/<see cref="Scale"/> of the size: the size stored in the file.</summary>
+        public int FullWidth { get; set; }
+
+        public int FullHeight { get; set; }
+
+        /// <summary>1 when the bitmap has the size of the file.</summary>
+        public int Scale { get; set; } = 1;
     }
 }

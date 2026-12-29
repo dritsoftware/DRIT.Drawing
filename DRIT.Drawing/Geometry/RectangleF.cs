@@ -14,22 +14,22 @@ namespace DRIT.Drawing.Geometry
         /// <summary>
         /// Gets or sets the x-coordinate of the top-left corner.
         /// </summary>
-        public float X;
+        public float X { get; set; }
 
         /// <summary>
         /// Gets or sets the y-coordinate of the top-left corner.
         /// </summary>
-        public float Y;
+        public float Y { get; set; }
 
         /// <summary>
         /// Gets or sets the width.
         /// </summary>
-        public float Width;
+        public float Width { get; set; }
 
         /// <summary>
         /// Gets or sets the height.
         /// </summary>
-        public float Height;
+        public float Height { get; set; }
 
         /// <summary>
         /// Initializes a new <see cref="RectangleF"/> with the specified location and size.

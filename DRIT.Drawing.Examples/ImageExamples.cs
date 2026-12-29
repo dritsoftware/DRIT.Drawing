@@ -193,6 +193,47 @@ internal static class ImageExamples
     #endregion
 
     /// <summary>
+    /// Writes a caption, a keyword list, a camera make, the exposure and a GPS position into a JPEG by query string, saves it as JPEG, PNG and GIF, and reads the values back.
+    /// </summary>
+    /// <param name="c">The output context that determines where generated files are written.</param>
+    #region MetadataByQuery
+    internal static void MetadataByQuery(ExampleContext c)
+    {
+        using var bitmap = ExampleSupport.CreatePhotoLike(240, 160);
+        bitmap.Metadata = new BitmapMetadata("jpg");
+        BitmapMetadata metadata = bitmap.Metadata!;
+        metadata.SetQuery("/ifd/{ushort=271}", "Example Camera Co.");              // Make
+        metadata.SetQuery("/ifd/exif/{ushort=33434}", 1.0 / 250);                  // ExposureTime
+        metadata.SetQuery("/ifd/exif/{ushort=34855}", (ushort)400);                // ISOSpeedRatings
+        metadata.SetQuery("/ifd/gps/{ushort=1}", "N");                             // GPSLatitudeRef
+        metadata.SetQuery("/ifd/gps/{ushort=2}", new[] { 47.0, 29.0, 55.0 });      // GPSLatitude: degrees, minutes, seconds
+        metadata.SetQuery("/xmp/dc:title", "A generated landscape");
+        metadata.SetQuery("/xmp/dc:subject", new[] { "generated", "landscape" });
+        metadata.SetQuery("/iptc/{str=Caption}", "A landscape that the example made");
+        metadata.SetQuery("/iptc/{str=Keywords}", new[] { "generated", "landscape" });
+
+        var report = new System.Text.StringBuilder();
+        foreach ((ImageFormat format, string name) in new[] { (ImageFormat.Jpeg, "JPEG"), (ImageFormat.Png, "PNG"), (ImageFormat.Gif, "GIF") })
+        {
+            using var stream = new MemoryStream();
+            bitmap.Save(stream, format);
+            stream.Position = 0;
+            using var read = new Bitmap(stream);
+            BitmapMetadata back = read.Metadata!;
+            report.Append(name).Append(": ").Append(stream.Length).Append(" bytes, ").Append(back.Count).Append(" values\n");
+            foreach (string query in new[] { "/ifd/{ushort=271}", "/ifd/exif/{ushort=34855}", "/ifd/gps/{ushort=2}", "/xmp/dc:title", "/iptc/{ushort=120}" })
+            {
+                object? value = back.GetQuery(query);
+                string text = value is Array array ? string.Join(", ", array.Cast<object>()) : value?.ToString() ?? "(none)";
+                report.Append("  ").Append(query).Append(" = ").Append(text).Append('\n');
+            }
+        }
+
+        File.WriteAllText(c.Path("MetadataByQuery-metadata.txt"), report.ToString());
+    }
+    #endregion
+
+    /// <summary>
     /// Applies a pixel limit to upload-like input and records safe rejection of an oversized decode.
     /// </summary>
     /// <param name="c">The output context that determines where generated files are written.</param>

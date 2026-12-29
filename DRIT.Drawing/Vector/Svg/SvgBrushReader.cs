@@ -161,13 +161,17 @@ namespace DRIT.Drawing.Vector.Svg
         {
             if (def is SvgGradientDef gd)
                 return GradientToBrush(gd);
+            if (def is SvgPatternDef pattern)
+                return pattern.ToBrush();
+            if (def is SvgScenePatternDef scenePattern)
+                return scenePattern.ToBrush();
             // Patterns and other def types: return null for now
             return null;
         }
 
         /// <summary>
         /// Converts a <see cref="SvgGradientDef"/> to a
-        /// <see cref="LinearGradientBrush"/> or <see cref="PathGradientBrush"/>.
+        /// <see cref="LinearGradientBrush"/> or <see cref="RadialGradientBrush"/>.
         /// </summary>
         public static Brush? GradientToBrush(SvgGradientDef gd)
         {
@@ -198,7 +202,7 @@ namespace DRIT.Drawing.Vector.Svg
                         blend.Colors[i] = gd.Stops[i].Color;
                         blend.Positions[i] = gd.Stops[i].Offset;
                     }
-                    brush.InterpolationColors = blend;
+                    brush.SetInterpolationColorsCore(blend);
                 }
 
                 if (gd.GradientTransform != null && !gd.GradientTransform.IsIdentity)
@@ -208,40 +212,30 @@ namespace DRIT.Drawing.Vector.Svg
             }
             else
             {
-                // Radial gradient → PathGradientBrush
+                // Radial gradient: a circle of radius r around (cx, cy) in the gradient's own space, the focus
+                // as the gradient origin, every stop at its offset. gradientTransform becomes the brush transform,
+                // which is how the rest of the pipeline already treats it.
                 float r = Math.Max(gd.R, 1f);
-                var center = new PointF(gd.Cx, gd.Cy);
-                var points = new PointF[]
+                var blend = new ColorBlend(Math.Max(gd.Stops.Count, 2));
+                float previous = 0f;
+                for (int i = 0; i < blend.Colors.Length; i++)
                 {
-                    new PointF(gd.Cx + r, gd.Cy),
-                    new PointF(gd.Cx, gd.Cy + r),
-                    new PointF(gd.Cx - r, gd.Cy),
-                    new PointF(gd.Cx, gd.Cy - r),
-                };
-                var brush = new PathGradientBrush(points)
-                {
-                    CenterPoint = center,
-                    CenterColor = gd.Stops[0].Color,
-                };
-                var surround = new Color[gd.Stops.Count > 1 ? gd.Stops.Count - 1 : 1];
-                if (gd.Stops.Count > 1)
-                {
-                    for (int i = 1; i < gd.Stops.Count; i++)
-                        surround[i - 1] = gd.Stops[i].Color;
+                    var stop = gd.Stops[Math.Min(i, gd.Stops.Count - 1)];
+                    // SVG: an offset below the one before it is raised to that one
+                    previous = Math.Max(previous, stop.Offset);
+                    blend.Colors[i] = stop.Color;
+                    blend.Positions[i] = previous;
                 }
-                else
-                {
-                    surround[0] = gd.Stops[0].Color;
-                }
-                brush.SurroundColors = surround;
 
-                // Focus point
-                if (gd.Fx != gd.Cx || gd.Fy != gd.Cy)
+                var brush = new RadialGradientBrush(new PointF(gd.Cx, gd.Cy), r, r, blend)
                 {
-                    float fxOffset = gd.Fx - gd.Cx;
-                    float fyOffset = gd.Fy - gd.Cy;
-                    brush.FocusScales = new PointF(fxOffset / r, fyOffset / r);
-                }
+                    GradientOrigin = new PointF(gd.Fx, gd.Fy),
+                };
+
+                if (gd.SpreadMethod.Equals("repeat", StringComparison.OrdinalIgnoreCase))
+                    brush.WrapMode = WrapMode.Tile;
+                else if (gd.SpreadMethod.Equals("reflect", StringComparison.OrdinalIgnoreCase))
+                    brush.WrapMode = WrapMode.TileFlipXY;
 
                 if (gd.GradientTransform != null && !gd.GradientTransform.IsIdentity)
                     brush.Transform = gd.GradientTransform.Clone();

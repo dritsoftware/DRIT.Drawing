@@ -13,8 +13,7 @@ public sealed class BmpValidationTests
     public void Bmp_TruncatedFile_ThrowsInvalidData()
     {
         byte[] bytes = MakeBmp();
-        using var stream = new MemoryStream(bytes, 0, 20, writable: false);
-        Assert.ThrowsException<InvalidDataException>(() => new Bitmap(stream));
+        Assert.ThrowsException<InvalidDataException>(() => Decode(bytes.AsSpan(0, 20).ToArray()));
     }
 
     [TestMethod]
@@ -55,7 +54,7 @@ public sealed class BmpValidationTests
     private static Bitmap Decode(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
-        return new Bitmap(stream);
+        return new Bitmap(stream, ImageDecodeLimits.Default);
     }
 
     private static byte[] MakeBmp()

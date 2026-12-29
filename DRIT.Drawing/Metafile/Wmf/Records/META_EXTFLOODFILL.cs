@@ -1,36 +1,39 @@
-﻿using DRIT.Drawing.Metafile.Wmf;
-
 namespace DRIT.Drawing.Metafile.Wmf.Records
 {
+    using System.IO;
     using DRIT.Drawing.Metafile.Wmf.Enumerations;
     using DRIT.Drawing.Metafile.Wmf.Objects;
 
-    /// <summary>
-    ///     The META_EXTFLOODFILL record fills an area with the brush that is defined in the playback device context.
-    /// </summary>
-    /// <remarks>
-    ///     2.3.3.4 META_EXTFLOODFILL Record
-    /// </remarks>
+    /// <summary>Fills an area with the current brush (MS-WMF 2.3.5.2).</summary>
     internal class META_EXTFLOODFILL : Record
     {
-        /// <summary>
-        ///     Defines the fill operation to be performed.
-        /// </summary>
         public FloodFill Mode;
 
-        /// <summary>
-        ///     A 32-bit ColorRef Object that defines the color value.
-        /// </summary>
         public ColorRef ColorRef;
 
-        /// <summary>
-        ///     Defines the y-coordinate, in logical units, of the point to be set.
-        /// </summary>
         public short Y;
 
-        /// <summary>
-        ///     Defines the x-coordinate, in logical units, of the point to be set.
-        /// </summary>
         public short X;
+
+        public META_EXTFLOODFILL()
+        {
+            Header.RecordFunction = RecordType.META_EXTFLOODFILL;
+        }
+
+        public override void Read(BinaryReader reader)
+        {
+            Mode = (FloodFill)reader.ReadUInt16();
+            ColorRef.Read(reader);
+            Y = reader.ReadInt16();
+            X = reader.ReadInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write((ushort)Mode);
+            ColorRef.Write(writer);
+            writer.Write(Y);
+            writer.Write(X);
+        }
     }
 }

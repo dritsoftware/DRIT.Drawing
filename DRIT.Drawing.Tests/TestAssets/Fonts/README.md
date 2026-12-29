@@ -8,3 +8,7 @@ used for tests that require Latin letters and real glyph outlines.
 
 `glyphicons-halflings-regular.ttf` is the existing icon-font fixture; it does
 not contain the Latin letters required by these text tests.
+
+`BoxCff.otf` and `BoxTrueType.ttf` are tiny fonts made for these tests (no third-party glyphs; the script is `make_fonts.py` of the DRIT.Xps
+rendering tests): the same seven glyphs, boxes of known size, once with CFF outlines and once with TrueType outlines. Glyph 1 (`A`) is the box
+x 100..900, y 0..700 of 1000 units per em; glyph 3 (`C`) is a box with a hole.

@@ -49,14 +49,21 @@ namespace DRIT.Drawing.Imaging
         /// Initializes a new <see cref="Icon"/> as a copy of the specified icon with the specified dimensions.
         /// </summary>
         /// <param name="original">The original icon to copy.</param>
-        /// <param name="width">The width of the new icon.</param>
-        /// <param name="height">The height of the new icon.</param>
+        /// <param name="width">The width of the new icon; zero or less keeps the width of the original.</param>
+        /// <param name="height">The height of the new icon; zero or less keeps the height of the original.</param>
+        /// <remarks>
+        /// An icon holds one image here (the largest entry of a file that has several), so a different size is made by
+        /// scaling that image with bicubic interpolation; it does not choose among sizes stored in the file.
+        /// </remarks>
         public Icon(Icon original, int width, int height)
         {
             if (original == null) throw new ArgumentNullException(nameof(original));
             original.ThrowIfDisposed();
-            // Clone the backing bitmap (resize is deferred to post-v1).
-            _bitmap = (Bitmap)original._bitmap.Clone();
+            int w = width > 0 ? width : original._bitmap.Width;
+            int h = height > 0 ? height : original._bitmap.Height;
+            _bitmap = w == original._bitmap.Width && h == original._bitmap.Height
+                ? (Bitmap)original._bitmap.Clone()
+                : ImageTools.ImageOps.Resize(original._bitmap, w, h);
         }
 
         /// <summary>
@@ -94,6 +101,19 @@ namespace DRIT.Drawing.Imaging
 
         // ── Operations ───────────────────────────────────────────────────────────
 
+        /// <summary>
+        /// Creates an independent copy of this icon.
+        /// </summary>
+        /// <returns>A new <see cref="Icon"/> with the same image.</returns>
+        public Icon Clone()
+        {
+            ThrowIfDisposed();
+            return new Icon((Bitmap)_bitmap.Clone());
+        }
+
+        /// <summary>Returns the text "(Icon)", as System.Drawing does.</summary>
+        public override string ToString() => "(Icon)";
+
         /// <summary>Returns a new <see cref="Bitmap"/> copied from this icon's pixels.</summary>
         public Bitmap ToBitmap()
         {
@@ -116,8 +136,10 @@ namespace DRIT.Drawing.Imaging
             byte[] png = pngBuf.ToArray();
 
             int dataOffset = 6 + 16;   // ICONDIR(6) + one ICONDIRENTRY(16)
-            int w = Math.Min(Width,  255);
-            int h = Math.Min(Height, 255);
+            // The directory has one byte per side and 0 stands for 256, the largest size the format has. An image of 256 or more
+            // is written with 0 (the PNG that follows keeps the real size); 255 would describe a 256 x 256 icon as 255 x 255.
+            int w = Width  >= 256 ? 0 : Width;
+            int h = Height >= 256 ? 0 : Height;
 
             // ICONDIR (6 bytes)
             outputStream.WriteByte(0); outputStream.WriteByte(0); // reserved
@@ -125,8 +147,8 @@ namespace DRIT.Drawing.Imaging
             outputStream.WriteByte(1); outputStream.WriteByte(0); // count = 1
 
             // ICONDIRENTRY (16 bytes)
-            outputStream.WriteByte((byte)(w == 256 ? 0 : w));
-            outputStream.WriteByte((byte)(h == 256 ? 0 : h));
+            outputStream.WriteByte((byte)w);
+            outputStream.WriteByte((byte)h);
             outputStream.WriteByte(0);      // color count
             outputStream.WriteByte(0);      // reserved
             outputStream.WriteByte(1); outputStream.WriteByte(0); // planes

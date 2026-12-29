@@ -62,179 +62,211 @@ namespace DRIT.Drawing.Codecs
             int delayMilliseconds = 0;
             FrameDisposeMethod disposeMethod = FrameDisposeMethod.None;
             var frames = new List<AnimationFrame>();
-            int loopCount = 0;
+            // The number of plays, as ImageAnimator counts them (0 = endless). A GIF without a NETSCAPE2.0 loop
+            // extension plays once, so that is the default; reading it as 0 turned a play-once file into an endless one.
+            int loopCount = 1;
+            string? comment = null;
+            byte[]? xmpPacket = null;
             bool sawTrailer = false;
             long decodedFrameBytes = 0;
             int extentRight = 0, extentBottom = 0;
 
+            string? stoppedBy = null;   // lenient mode: why the blocks stopped before the trailer
+            bool damagedImageData = false;
             // Parse blocks until the trailer.
-            while (pos < data.Length)
+            try
             {
-                byte blockId = data[pos++];
-
-                if (blockId == 0x3B)
+                while (pos < data.Length)
                 {
-                    sawTrailer = true;
-                    break;
-                }
+                    byte blockId = data[pos++];
 
-                if (blockId == 0x21) // extension
-                {
-                    if (pos >= data.Length)
-                        throw new InvalidDataException("GIF extension label is truncated.");
-                    byte extLabel = data[pos++];
-                    if (extLabel == 0xF9) // Graphic Control Extension
+                    if (blockId == 0x3B)
+                    {
+                        sawTrailer = true;
+                        break;
+                    }
+
+                    if (blockId == 0x21) // extension
                     {
                         if (pos >= data.Length)
-                            throw new InvalidDataException("GIF graphic control extension is truncated.");
-                        int bsize = data[pos++];
-                        if (bsize != 4)
-                            throw new InvalidDataException("GIF graphic control extension must contain four bytes.");
-                        EnsureRange(data, pos, bsize, "graphic control extension data");
-                        byte gceFlags = data[pos];
-                        // Bit 1 is the legal "user input expected" flag; only the three reserved bits
-                        // (7-5) are checked, and only when strict conformance is requested.
-                        if (strict && (gceFlags & 0xE0) != 0)
-                            throw new InvalidDataException("GIF graphic control extension has reserved flags set.");
-                        transpFlag    = (gceFlags & 1) != 0;
-                        int disposal = (gceFlags >> 2) & 0x07;
-                        disposeMethod = disposal == 2
-                            ? FrameDisposeMethod.Background
-                            : disposal == 3
-                                ? FrameDisposeMethod.Previous
-                                : FrameDisposeMethod.None;
-                        delayMilliseconds = (data[pos + 1] | (data[pos + 2] << 8)) * 10;
-                        transpIndex   = data[pos + 3];
-
-                        // The block size describes the bytes that were just read. Leave
-                        // the position at the following sub-block size byte; otherwise the
-                        // first GCE data byte is interpreted as a sub-block length and the
-                        // following image descriptor is skipped.
-                        pos += bsize;
-                        if (pos >= data.Length || data[pos++] != 0)
-                            throw new InvalidDataException("GIF graphic control extension is missing its terminator.");
-                    }
-                    else if (extLabel == 0xFF) // Application extension (NETSCAPE2.0 carries the loop count)
-                    {
-                        ReadApplicationExtension(data, ref pos, ref loopCount);
-                    }
-                    else
-                    {
-                        // Other extensions consist of a sequence of data sub-blocks.
-                        SkipSubBlocks(data, ref pos);
-                    }
-                    continue;
-                }
-
-                if (blockId == 0x2C) // image descriptor
-                {
-                    EnsureRange(data, pos, 9, "image descriptor");
-                    int imgLeft = data[pos] | (data[pos+1] << 8); pos += 2;
-                    int imgTop  = data[pos] | (data[pos+1] << 8); pos += 2;
-                    int imgW    = data[pos] | (data[pos+1] << 8); pos += 2;
-                    int imgH    = data[pos] | (data[pos+1] << 8); pos += 2;
-                    byte imgPacked = data[pos++];
-                    bool interlaced = (imgPacked & 0x40) != 0;
-                    bool hasLct  = (imgPacked & 0x80) != 0;
-                    int  lctSz   = hasLct ? 2 << (imgPacked & 0x07) : 0;
-
-                    byte[]? lct = null;
-                    if (hasLct)
-                    {
-                        lct = new byte[lctSz * 3];
-                        EnsureRange(data, pos, lct.Length, "local color table");
-                        Buffer.BlockCopy(data, pos, lct, 0, lct.Length);
-                        pos += lct.Length;
-                    }
-
-                    if (imgW <= 0 || imgH <= 0 || (long)imgW * imgH > CodecValidation.MaxDecodedPixels)
-                        throw new InvalidDataException("GIF image frame is empty or exceeds limits.");
-
-                    // Frames that extend past the logical screen are rejected when strict; otherwise they
-                    // are cropped to the screen, which is what browsers display.
-                    int visibleW = imgW, visibleH = imgH;
-                    bool outsideScreen = !unsizedCanvas
-                        && ((long)imgLeft + imgW > canvasW || (long)imgTop + imgH > canvasH);
-                    if (outsideScreen)
-                    {
-                        if (strict)
-                            throw new InvalidDataException("GIF image frame is outside the logical screen.");
-                        visibleW = Math.Max(0, Math.Min(imgW, canvasW - imgLeft));
-                        visibleH = Math.Max(0, Math.Min(imgH, canvasH - imgTop));
-                    }
-
-                    byte[] palette = lct ?? gct ?? new byte[0];
-                    if (palette.Length == 0 || palette.Length % 3 != 0)
-                        throw new InvalidDataException("GIF image frame has no valid color table.");
-
-                    if (pos >= data.Length)
-                        throw new InvalidDataException("GIF LZW minimum code size is missing.");
-                    int minCodeSize = data[pos++];
-                    byte[] lzwData  = ReadSubBlocks(data, ref pos);
-
-                    // Aggregate budget: per-frame and frame-count limits alone allow gigabytes from a small file.
-                    decodedFrameBytes = CodecValidation.AddAnimationFrame(decodedFrameBytes, visibleW, visibleH, "GIF");
-
-                    // Decompress LZW
-                    int expectedPixels = checked(imgW * imgH);
-                    var indices = LzwDecode(lzwData, minCodeSize, expectedPixels, strict);
-
-                    int framePixelBytes = CodecValidation.CheckedBufferLength(checked((long)visibleW * visibleH * 4), "GIF frame pixels");
-                    var framePixels = new byte[framePixelBytes];
-
-                    // Interlaced frames store their rows in four passes; map each display row to its stored row.
-                    int[]? rowMap = interlaced ? InterlacedRowMap(imgH) : null;
-
-                    for (int y = 0; y < visibleH; y++)
-                    for (int x = 0; x < visibleW; x++)
-                    {
-                        int idx = indices[(rowMap != null ? rowMap[y] : y) * imgW + x];
-                        byte r = 0, g = 0, b = 0, a = 255;
-                        if (idx < 0)
+                            throw new InvalidDataException("GIF extension label is truncated.");
+                        byte extLabel = data[pos++];
+                        if (extLabel == 0xF9) // Graphic Control Extension
                         {
-                            // Pixel the (truncated) LZW stream never produced: leave it transparent.
-                            a = 0;
+                            if (pos >= data.Length)
+                                throw new InvalidDataException("GIF graphic control extension is truncated.");
+                            int bsize = data[pos++];
+                            if (bsize != 4)
+                                throw new InvalidDataException("GIF graphic control extension must contain four bytes.");
+                            EnsureRange(data, pos, bsize, "graphic control extension data");
+                            byte gceFlags = data[pos];
+                            // Bit 1 is the legal "user input expected" flag; only the three reserved bits
+                            // (7-5) are checked, and only when strict conformance is requested.
+                            if (strict && (gceFlags & 0xE0) != 0)
+                                throw new InvalidDataException("GIF graphic control extension has reserved flags set.");
+                            transpFlag    = (gceFlags & 1) != 0;
+                            int disposal = (gceFlags >> 2) & 0x07;
+                            disposeMethod = disposal == 2
+                                ? FrameDisposeMethod.Background
+                                : disposal == 3
+                                    ? FrameDisposeMethod.Previous
+                                    : FrameDisposeMethod.None;
+                            delayMilliseconds = (data[pos + 1] | (data[pos + 2] << 8)) * 10;
+                            transpIndex   = data[pos + 3];
+
+                            // The block size describes the bytes that were just read. Leave
+                            // the position at the following sub-block size byte; otherwise the
+                            // first GCE data byte is interpreted as a sub-block length and the
+                            // following image descriptor is skipped.
+                            pos += bsize;
+                            if (pos >= data.Length || data[pos++] != 0)
+                                throw new InvalidDataException("GIF graphic control extension is missing its terminator.");
                         }
-                        else if (idx * 3 + 2 >= palette.Length)
+                        else if (extLabel == 0xFF) // Application extension (NETSCAPE2.0 carries the loop count)
                         {
-                            if (strict)
-                                throw new InvalidDataException("GIF pixel index exceeds the active color table.");
-                            a = 0; // undefined by the specification; browsers leave it transparent
+                            ReadApplicationExtension(data, ref pos, ref loopCount, ref xmpPacket);
+                        }
+                        else if (extLabel == 0xFE) // Comment Extension
+                        {
+                            byte[] bytes = ReadSubBlocks(data, ref pos);
+                            if (comment == null && bytes.Length > 0 && bytes.Length <= 64 * 1024)
+                                comment = MetadataReader.IptcText(bytes, 0, bytes.Length);
                         }
                         else
                         {
-                            r = palette[idx*3]; g = palette[idx*3+1]; b = palette[idx*3+2];
-                            if (transpFlag && idx == transpIndex) a = 0;
+                            // Other extensions consist of a sequence of data sub-blocks.
+                            SkipSubBlocks(data, ref pos);
                         }
-                        int off = (y * visibleW + x) * 4;
-                        framePixels[off] = b;
-                        framePixels[off + 1] = g;
-                        framePixels[off + 2] = r;
-                        framePixels[off + 3] = a;
+                        continue;
                     }
 
-                    CodecValidation.ValidateCount(frames.Count + 1, CodecValidation.MaxFrameCount, "GIF frame count");
-                    frames.Add(new AnimationFrame(new Rectangle(Math.Min(imgLeft, canvasW), Math.Min(imgTop, canvasH), visibleW, visibleH), framePixels)
+                    if (blockId == 0x2C) // image descriptor
                     {
-                        DelayMilliseconds = delayMilliseconds,
-                        DisposeMethod = disposeMethod,
-                        BlendMethod = transpFlag ? FrameBlendMethod.Over : FrameBlendMethod.Source
-                    });
-                    extentRight = Math.Max(extentRight, imgLeft + visibleW);
-                    extentBottom = Math.Max(extentBottom, imgTop + visibleH);
+                        EnsureRange(data, pos, 9, "image descriptor");
+                        int imgLeft = data[pos] | (data[pos+1] << 8); pos += 2;
+                        int imgTop  = data[pos] | (data[pos+1] << 8); pos += 2;
+                        int imgW    = data[pos] | (data[pos+1] << 8); pos += 2;
+                        int imgH    = data[pos] | (data[pos+1] << 8); pos += 2;
+                        byte imgPacked = data[pos++];
+                        bool interlaced = (imgPacked & 0x40) != 0;
+                        bool hasLct  = (imgPacked & 0x80) != 0;
+                        int  lctSz   = hasLct ? 2 << (imgPacked & 0x07) : 0;
 
-                    // GCE state applies to one following image descriptor only.
-                    transpFlag = false;
-                    transpIndex = 0;
-                    delayMilliseconds = 0;
-                    disposeMethod = FrameDisposeMethod.None;
-                    continue;
+                        byte[]? lct = null;
+                        if (hasLct)
+                        {
+                            lct = new byte[lctSz * 3];
+                            EnsureRange(data, pos, lct.Length, "local color table");
+                            Buffer.BlockCopy(data, pos, lct, 0, lct.Length);
+                            pos += lct.Length;
+                        }
+
+                        if (imgW <= 0 || imgH <= 0 || (long)imgW * imgH > CodecValidation.MaxDecodedPixels)
+                            throw new InvalidDataException("GIF image frame is empty or exceeds limits.");
+
+                        // Frames that extend past the logical screen are rejected when strict; otherwise they
+                        // are cropped to the screen, which is what browsers display.
+                        int visibleW = imgW, visibleH = imgH;
+                        bool outsideScreen = !unsizedCanvas
+                            && ((long)imgLeft + imgW > canvasW || (long)imgTop + imgH > canvasH);
+                        if (outsideScreen)
+                        {
+                            if (strict)
+                                throw new InvalidDataException("GIF image frame is outside the logical screen.");
+                            visibleW = Math.Max(0, Math.Min(imgW, canvasW - imgLeft));
+                            visibleH = Math.Max(0, Math.Min(imgH, canvasH - imgTop));
+                        }
+
+                        byte[] palette = lct ?? gct ?? new byte[0];
+                        if (palette.Length == 0 || palette.Length % 3 != 0)
+                            throw new InvalidDataException("GIF image frame has no valid color table.");
+
+                        if (pos >= data.Length)
+                            throw new InvalidDataException("GIF LZW minimum code size is missing.");
+                        int minCodeSize = data[pos++];
+                        byte[] lzwData  = ReadSubBlocks(data, ref pos, !strict, out bool imageDataCut);
+
+                        // Aggregate budget: per-frame and frame-count limits alone allow gigabytes from a small file.
+                        decodedFrameBytes = CodecValidation.AddAnimationFrame(decodedFrameBytes, visibleW, visibleH, "GIF");
+
+                        // Decompress LZW
+                        int expectedPixels = checked(imgW * imgH);
+                        int[] indices;
+                        try
+                        {
+                            indices = LzwDecode(lzwData, minCodeSize, expectedPixels, strict, out int produced);
+                            if (produced < expectedPixels || imageDataCut)
+                                damagedImageData = true;
+                        }
+                        catch (InvalidDataException) when (!strict && frames.Count > 0)
+                        {
+                            // A frame with no readable pixels after the first one is left out.
+                            damagedImageData = true;
+                            throw;
+                        }
+
+                        int framePixelBytes = CodecValidation.CheckedBufferLength(checked((long)visibleW * visibleH * 4), "GIF frame pixels");
+                        var framePixels = new byte[framePixelBytes];
+
+                        // Interlaced frames store their rows in four passes; map each display row to its stored row.
+                        int[]? rowMap = interlaced ? InterlacedRowMap(imgH) : null;
+
+                        for (int y = 0; y < visibleH; y++)
+                        for (int x = 0; x < visibleW; x++)
+                        {
+                            int idx = indices[(rowMap != null ? rowMap[y] : y) * imgW + x];
+                            byte r = 0, g = 0, b = 0, a = 255;
+                            if (idx < 0)
+                            {
+                                // Pixel the (truncated) LZW stream never produced: leave it transparent.
+                                a = 0;
+                            }
+                            else if (idx * 3 + 2 >= palette.Length)
+                            {
+                                if (strict)
+                                    throw new InvalidDataException("GIF pixel index exceeds the active color table.");
+                                a = 0; // undefined by the specification; browsers leave it transparent
+                            }
+                            else
+                            {
+                                r = palette[idx*3]; g = palette[idx*3+1]; b = palette[idx*3+2];
+                                if (transpFlag && idx == transpIndex) a = 0;
+                            }
+                            int off = (y * visibleW + x) * 4;
+                            framePixels[off] = b;
+                            framePixels[off + 1] = g;
+                            framePixels[off + 2] = r;
+                            framePixels[off + 3] = a;
+                        }
+
+                        CodecValidation.ValidateCount(frames.Count + 1, CodecValidation.MaxFrameCount, "GIF frame count");
+                        frames.Add(new AnimationFrame(new Rectangle(Math.Min(imgLeft, canvasW), Math.Min(imgTop, canvasH), visibleW, visibleH), framePixels)
+                        {
+                            DelayMilliseconds = delayMilliseconds,
+                            DisposeMethod = disposeMethod,
+                            BlendMethod = transpFlag ? FrameBlendMethod.Over : FrameBlendMethod.Source
+                        });
+                        extentRight = Math.Max(extentRight, imgLeft + visibleW);
+                        extentBottom = Math.Max(extentBottom, imgTop + visibleH);
+
+                        // GCE state applies to one following image descriptor only.
+                        transpFlag = false;
+                        transpIndex = 0;
+                        delayMilliseconds = 0;
+                        disposeMethod = FrameDisposeMethod.None;
+                        continue;
+                    }
+
+                    // Unknown block: strict rejects; otherwise whatever was decoded so far is the image.
+                    if (strict || frames.Count == 0)
+                        throw new InvalidDataException($"Unknown GIF block 0x{blockId:X2}.");
+                    break;
                 }
-
-                // Unknown block: strict rejects; otherwise whatever was decoded so far is the image.
-                if (strict || frames.Count == 0)
-                    throw new InvalidDataException($"Unknown GIF block 0x{blockId:X2}.");
-                break;
+            }
+            catch (InvalidDataException ex) when (!strict && frames.Count > 0)
+            {
+                // A damaged or cut-short block after at least one frame: the frames before it are the picture.
+                stoppedBy = ex.Message.TrimEnd('.');
             }
 
             // A missing trailer (truncated download, minimal encoders) is only an error when strict.
@@ -242,6 +274,7 @@ namespace DRIT.Drawing.Codecs
                 throw new InvalidDataException("GIF trailer is missing.");
             if (frames.Count == 0)
                 throw new InvalidDataException("No image frame found in GIF.");
+            string? damage = stoppedBy ?? (damagedImageData ? "the image data of a frame ends early or is damaged" : null);
 
             int bmpWidth = unsizedCanvas ? extentRight : canvasW;
             int bmpHeight = unsizedCanvas ? extentBottom : canvasH;
@@ -250,7 +283,66 @@ namespace DRIT.Drawing.Codecs
             result._rawFormat = ImageFormat.Gif;
             result.SetAnimationFrames(frames, loopCount);
             result.SelectActiveFrame(FrameDimension.Time, 0);
+            AttachMetadata(result, comment, xmpPacket);
+            if (damage != null)
+                result.AddDecodeWarning($"The GIF is cut short or damaged ({damage}); the pixels that could not be read are transparent" + (frames.Count > 1 ? $" and the file holds {frames.Count} frames." : "."));
             return result;
+        }
+
+        /// <summary>The comment (query <c>/commentext/TextEntry</c>) and the XMP packet of a GIF file.</summary>
+        private static void AttachMetadata(Bitmap bitmap, string? comment, byte[]? xmpPacket)
+        {
+            var entries = new List<KeyValuePair<string, object>>();
+            if (comment != null)
+                entries.Add(new KeyValuePair<string, object>("/commentext/TextEntry", comment));
+            if (xmpPacket != null)
+            {
+                ImageMetadata.Add(bitmap, ImageMetadata.Item(ImageMetadata.Xmp, ImageMetadata.TypeByte, xmpPacket));
+                entries.AddRange(MetadataReader.XmpEntries(xmpPacket));
+            }
+
+            if (entries.Count > 0)
+                bitmap._metadata = new BitmapMetadata("gif", entries);
+        }
+
+        /// <summary>The comment and XMP extensions for the bitmap's metadata, written after the logical screen (and the colour table) and before the first image.</summary>
+        private static void WriteMetadataBlocks(BinaryWriter w, Bitmap bitmap)
+        {
+            if (bitmap._metadata != null)
+            {
+                foreach ((string chunk, string keyword, string text) in bitmap._metadata.TextEntries())
+                {
+                    if (chunk != "commentext" || text.Length == 0)
+                        continue;
+                    byte[] bytes = new System.Text.UTF8Encoding(false).GetBytes(text);
+                    if (bytes.Length > 64 * 1024)
+                        break;
+                    w.Write(new byte[] { 0x21, 0xFE });
+                    for (int at = 0; at < bytes.Length; at += 255)
+                    {
+                        int length = Math.Min(255, bytes.Length - at);
+                        w.Write((byte)length);
+                        w.Write(bytes, at, length);
+                    }
+
+                    w.Write((byte)0);
+                    break;
+                }
+            }
+
+            foreach (PropertyItem item in ImageMetadata.Writable(bitmap, includeIccProfile: false, includeXmpAndIptc: true))
+            {
+                if (item.Id != ImageMetadata.Xmp)
+                    continue;
+                // the packet follows the identifier as it is, then the 258 bytes that lead a reader that walks sub-blocks to the end of the extension
+                w.Write(new byte[] { 0x21, 0xFF, 0x0B });
+                w.Write(System.Text.Encoding.ASCII.GetBytes("XMP DataXMP"));
+                w.Write(item.Value);
+                w.Write((byte)0x01);
+                for (int value = 0xFF; value >= 0; value--)
+                    w.Write((byte)value);
+                w.Write((byte)0);
+            }
         }
 
         // ─── Encode ──────────────────────────────────────────────────────────────
@@ -297,6 +389,8 @@ namespace DRIT.Drawing.Codecs
                 { w.Write((byte)0); w.Write((byte)0); w.Write((byte)0); }
             }
 
+            WriteMetadataBlocks(w, bmp);
+
             // Graphic Control Extension (only if transparent)
             if (palette.TransparentIndex >= 0)
                 WriteGraphicControl(w, 0, 0, palette.TransparentIndex);
@@ -322,29 +416,76 @@ namespace DRIT.Drawing.Codecs
             w.Write((byte)0);
             w.Write((byte)0);
 
-            // NETSCAPE2.0 application extension: loop count (0 = forever)
+            // NETSCAPE2.0 application extension: loop count (0 = forever). A GIF plays once when the extension is
+            // missing, and viewers disagree on what a count of 1 means, so an animation that plays once is written
+            // without the extension.
             int loops = Math.Max(0, Math.Min(65535, bmp.GetAnimationLoopCount()));
-            w.Write(new byte[] { 0x21, 0xFF, 0x0B });
-            w.Write(System.Text.Encoding.ASCII.GetBytes("NETSCAPE2.0"));
-            w.Write(new byte[] { 0x03, 0x01, (byte)loops, (byte)(loops >> 8), 0x00 });
+            if (loops != 1)
+            {
+                w.Write(new byte[] { 0x21, 0xFF, 0x0B });
+                w.Write(System.Text.Encoding.ASCII.GetBytes("NETSCAPE2.0"));
+                w.Write(new byte[] { 0x03, 0x01, (byte)loops, (byte)(loops >> 8), 0x00 });
+            }
 
+            WriteMetadataBlocks(w, bmp);
+
+            // Every frame is the whole composed canvas. A frame that stays on the canvas ("do not dispose", 1)
+            // shows through the transparent pixels of the next frame, so the disposal of a frame depends on the
+            // frame that follows it: when that one has transparent pixels the canvas is cleared to the background
+            // first (2), otherwise the next frame covers everything and nothing needs clearing. Each frame is
+            // therefore written one step late, when the transparency of its successor is known. The last frame
+            // keeps 1: nothing follows it, and a viewer that restarts the loop begins on a clean canvas.
             var animator = new FrameAnimator(bmp._width, bmp._height, frames);
+            EncodedGifFrame? pending = null;
             for (int i = 0; i < frames.Count; i++)
             {
                 byte[] canvas = animator.Compose(i);
                 GifPalette palette = GifQuantizer.Quantize(canvas, bmp._width * bmp._height);
                 int tablePow = CodeSizeForColours(palette.ColorCount, out int tableSize);
                 int minCodeSize = Math.Max(2, tablePow + 1);
-
-                int centiseconds = Math.Max(0, Math.Min(65535, (frames[i].DelayMilliseconds + 5) / 10));
-                WriteGraphicControl(w, centiseconds, 1, palette.TransparentIndex);
-
                 var localTable = new byte[tableSize * 3];
                 Buffer.BlockCopy(palette.Rgb, 0, localTable, 0, palette.ColorCount * 3);
-                WriteImage(w, stream, 0, 0, bmp._width, bmp._height, localTable, tablePow, minCodeSize, LzwEncode(palette.Indices, minCodeSize));
+
+                var current = new EncodedGifFrame(
+                    Math.Max(0, Math.Min(65535, (frames[i].DelayMilliseconds + 5) / 10)),
+                    palette.TransparentIndex, localTable, tablePow, minCodeSize,
+                    LzwEncode(palette.Indices, minCodeSize));
+
+                if (pending != null)
+                    WriteAnimationFrame(w, stream, bmp, pending, current.TransparentIndex >= 0 ? 2 : 1);
+                pending = current;
             }
 
+            if (pending != null)
+                WriteAnimationFrame(w, stream, bmp, pending, 1);
+
             w.Write((byte)0x3B);
+        }
+
+        private sealed class EncodedGifFrame
+        {
+            public EncodedGifFrame(int centiseconds, int transparentIndex, byte[] colourTable, int tablePow, int minCodeSize, byte[] lzwData)
+            {
+                Centiseconds = centiseconds;
+                TransparentIndex = transparentIndex;
+                ColourTable = colourTable;
+                TablePow = tablePow;
+                MinCodeSize = minCodeSize;
+                LzwData = lzwData;
+            }
+
+            public int Centiseconds { get; }
+            public int TransparentIndex { get; }
+            public byte[] ColourTable { get; }
+            public int TablePow { get; }
+            public int MinCodeSize { get; }
+            public byte[] LzwData { get; }
+        }
+
+        private static void WriteAnimationFrame(BinaryWriter w, Stream stream, Bitmap bmp, EncodedGifFrame frame, int disposal)
+        {
+            WriteGraphicControl(w, frame.Centiseconds, disposal, frame.TransparentIndex);
+            WriteImage(w, stream, 0, 0, bmp._width, bmp._height, frame.ColourTable, frame.TablePow, frame.MinCodeSize, frame.LzwData);
         }
 
         /// <summary>Smallest n such that 2^(n+1) entries hold <paramref name="colours"/> (capped at 7), and that table size.</summary>
@@ -399,6 +540,38 @@ namespace DRIT.Drawing.Codecs
             }
         }
 
+        /// <summary>
+        /// Reads the sub-blocks of the image data. When <paramref name="lenient"/> a file that ends inside them gives the bytes that
+        /// are there and <paramref name="cut"/> is true.
+        /// </summary>
+        private static byte[] ReadSubBlocks(byte[] data, ref int pos, bool lenient, out bool cut)
+        {
+            cut = false;
+            var result = new List<byte>();
+            while (true)
+            {
+                if (pos >= data.Length)
+                {
+                    if (!lenient)
+                        throw new InvalidDataException("GIF image data sub-blocks are truncated.");
+                    cut = true;
+                    return result.ToArray();
+                }
+                int sz = data[pos++];
+                if (sz == 0) return result.ToArray();
+                if (lenient && (long)pos + sz > data.Length)
+                {
+                    while (pos < data.Length)
+                        result.Add(data[pos++]);
+                    cut = true;
+                    return result.ToArray();
+                }
+                EnsureRange(data, pos, sz, "GIF image data sub-block");
+                for (int i = 0; i < sz; i++)
+                    result.Add(data[pos++]);
+            }
+        }
+
         private static byte[] ReadSubBlocks(byte[] data, ref int pos)
         {
             var result = new List<byte>();
@@ -435,8 +608,9 @@ namespace DRIT.Drawing.Codecs
         /// <paramref name="expectedLength"/> indices; otherwise a stream that ends early or runs long still
         /// yields the pixels it contains, and the missing ones are returned as -1 (transparent).
         /// </summary>
-        private static int[] LzwDecode(byte[] data, int minCodeSize, int expectedLength, bool strict)
+        private static int[] LzwDecode(byte[] data, int minCodeSize, int expectedLength, bool strict, out int produced)
         {
+            produced = 0;
             if (minCodeSize < 2 || minCodeSize > 8)
                 throw new InvalidDataException("GIF LZW minimum code size is invalid.");
             if (expectedLength <= 0)
@@ -529,6 +703,8 @@ namespace DRIT.Drawing.Codecs
                 }
                 else
                 {
+                    if (!strict && outputCount > 0)
+                        break; // damaged data: the pixels before it are the picture
                     throw new InvalidDataException("GIF LZW code is outside the active dictionary.");
                 }
 
@@ -572,6 +748,7 @@ namespace DRIT.Drawing.Codecs
                 output[i] = -1;
             if (outputCount == 0)
                 throw new InvalidDataException("GIF LZW stream contains no image data.");
+            produced = outputCount;
             return output;
         }
 
@@ -579,12 +756,31 @@ namespace DRIT.Drawing.Codecs
         /// Reads an application extension. A NETSCAPE2.0 / ANIMEXTS1.0 block carries the animation loop
         /// count (0 = loop forever); every other application block is skipped.
         /// </summary>
-        private static void ReadApplicationExtension(byte[] data, ref int pos, ref int loopCount)
+        private static void ReadApplicationExtension(byte[] data, ref int pos, ref int loopCount, ref byte[]? xmpPacket)
         {
             if (pos >= data.Length)
                 throw new InvalidDataException("GIF application extension is truncated.");
             int firstSize = data[pos++];
             EnsureRange(data, pos, firstSize, "GIF application extension identifier");
+            if (firstSize == 11 && System.Text.Encoding.ASCII.GetString(data, pos, 11) == "XMP DataXMP")
+            {
+                // the packet is not split into sub-blocks; the magic trailer behind it makes a reader that walks sub-blocks arrive at the end
+                pos += firstSize;
+                int start = pos;
+                SkipSubBlocks(data, ref pos);
+                int end = pos;
+                string region = System.Text.Encoding.ASCII.GetString(data, start, end - start);
+                int marker = region.LastIndexOf("<?xpacket end=", StringComparison.Ordinal);
+                int close = marker < 0 ? -1 : region.IndexOf("?>", marker, StringComparison.Ordinal);
+                if (xmpPacket == null && close > 0 && close + 2 <= 16 * 1024 * 1024)
+                {
+                    xmpPacket = new byte[close + 2];
+                    Buffer.BlockCopy(data, start, xmpPacket, 0, xmpPacket.Length);
+                }
+
+                return;
+            }
+
             bool isLoopBlock = firstSize == 11
                 && (System.Text.Encoding.ASCII.GetString(data, pos, 11) == "NETSCAPE2.0"
                     || System.Text.Encoding.ASCII.GetString(data, pos, 11) == "ANIMEXTS1.0");

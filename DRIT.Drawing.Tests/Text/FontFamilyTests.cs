@@ -92,6 +92,19 @@ namespace DRIT.Drawing.Tests.Text
         }
 
         [TestMethod]
+        public void FontFamily_ByName_MissingFont_MeasuresLikeTheGenericSansSerifFamily()
+        {
+            using var missing = new Drawing.Text.Font("__NoSuchFontXYZ123__", 14f, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var standIn = new Drawing.Text.Font(FontFamily.GenericSansSerif, 14f, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var bmp = new DRIT.Drawing.Imaging.Bitmap(10, 10);
+            using var g = Graphics.FromImage(bmp);
+
+            float expected = g.MeasureString("Hello, world", standIn).Width;
+            Assert.AreEqual(expected, g.MeasureString("Hello, world", missing).Width, 0.01f);
+            Assert.AreEqual("__NoSuchFontXYZ123__", missing.FontFamily.Name);
+        }
+
+        [TestMethod]
         public void FontFamily_ByName_ThrowsOnEmpty()
         {
             Assert.ThrowsException<ArgumentException>(() => new FontFamily(""));
