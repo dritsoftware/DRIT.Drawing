@@ -92,6 +92,91 @@ namespace DRIT.Drawing.Tests
             Assert.AreEqual(255, bitmap.GetPixel(70, 20).R, 3);
         }
 
+        private static Bitmap RenderSvg(string body)
+        {
+            string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\" viewBox=\"0 0 100 50\">"
+                + "<rect width=\"100\" height=\"50\" fill=\"#ffffff\"/>" + body + "</svg>";
+            using var read = new SvgImage(new MemoryStream(Encoding.UTF8.GetBytes(svg)));
+            return read.RenderToBitmap();
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_ThatUsesItself_IsReadAndHidesWhatItMasksInside()
+        {
+            using var bitmap = RenderSvg("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"50\">"
+                + "<rect width=\"50\" height=\"50\" fill=\"#ffffff\"/><g mask=\"url(#m)\"><rect x=\"50\" width=\"50\" height=\"50\" fill=\"#ffffff\"/></g></mask>"
+                + "<g mask=\"url(#m)\"><rect width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+
+            Assert.AreEqual(0, bitmap.GetPixel(25, 25).R, 3, "the part that does not use the mask is in it");
+            Assert.AreEqual(255, bitmap.GetPixel(75, 25).R, 3, "the part inside the cycle is masked by nothing, so it is hidden");
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_WithLengthsThatHaveUnits_HasTheirArea()
+        {
+            using var bitmap = RenderSvg("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0px\" y=\"0px\" width=\"50px\" height=\"100%\"><rect width=\"100\" height=\"50\" fill=\"#ffffff\"/></mask>"
+                + "<g mask=\"url(#m)\"><rect width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+
+            Assert.AreEqual(0, bitmap.GetPixel(25, 25).R, 3, "inside the 50px wide area");
+            Assert.AreEqual(255, bitmap.GetPixel(75, 25).R, 3, "outside it");
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_WithAPercentageArea_IsRelativeToTheViewport()
+        {
+            using var bitmap = RenderSvg("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"50%\" height=\"100%\"><rect width=\"100\" height=\"50\" fill=\"#ffffff\"/></mask>"
+                + "<g mask=\"url(#m)\"><rect width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+
+            Assert.AreEqual(0, bitmap.GetPixel(25, 25).R, 3);
+            Assert.AreEqual(255, bitmap.GetPixel(75, 25).R, 3);
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_ClipsWhatItDrawsToItsArea()
+        {
+            using var bitmap = RenderSvg("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"50\" height=\"50\"><rect width=\"100\" height=\"50\" fill=\"#ffffff\"/></mask>"
+                + "<g mask=\"url(#m)\"><rect width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+
+            Assert.AreEqual(0, bitmap.GetPixel(25, 25).R, 3);
+            Assert.AreEqual(255, bitmap.GetPixel(60, 25).R, 3, "the rectangle is 100 wide, the area 50: the rest is not in the mask");
+            Assert.AreEqual(255, bitmap.GetPixel(95, 25).R, 3);
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_InheritsTheStyleOfItsElementAndItsPlace()
+        {
+            using var own = RenderSvg("<mask id=\"m\" fill=\"#ffffff\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"50\"><rect width=\"100\" height=\"50\"/></mask>"
+                + "<g mask=\"url(#m)\"><rect width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+            Assert.AreEqual(0, own.GetPixel(50, 25).R, 3, "the fill of the mask element is the fill of its rectangle");
+
+            using var place = RenderSvg("<g fill=\"#ffffff\"><mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"50\"><rect width=\"100\" height=\"50\"/></mask></g>"
+                + "<g mask=\"url(#m)\"><rect width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+            Assert.AreEqual(0, place.GetPixel(50, 25).R, 3, "the fill of the group around the mask is inherited");
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_UnderAScaledGroup_HasTheCoverageOfTheScaledGroup()
+        {
+            // the mask is 20 by 20 in the units of the group, which are 2 pixels
+            using var bitmap = RenderSvg("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"20\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"#ffffff\"/></mask>"
+                + "<g transform=\"scale(2)\" mask=\"url(#m)\"><rect width=\"50\" height=\"25\" fill=\"#000000\"/></g>");
+
+            Assert.AreEqual(0, bitmap.GetPixel(30, 30).R, 3, "inside 40 by 40 pixels");
+            Assert.AreEqual(255, bitmap.GetPixel(60, 20).R, 3, "outside it: the mask was not shrunk or stretched");
+            Assert.AreEqual(255, bitmap.GetPixel(20, 45).R, 3);
+        }
+
+        [TestMethod]
+        public void Svg_ReadMask_WithAreaAtNegativeCoordinates_IsDrawn()
+        {
+            using var bitmap = RenderSvg("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"-30\" y=\"-30\" width=\"60\" height=\"60\"><rect x=\"-30\" y=\"-30\" width=\"60\" height=\"60\" fill=\"#ffffff\"/></mask>"
+                + "<g transform=\"translate(50 25)\" mask=\"url(#m)\"><rect x=\"-50\" y=\"-25\" width=\"100\" height=\"50\" fill=\"#000000\"/></g>");
+
+            Assert.AreEqual(0, bitmap.GetPixel(40, 20).R, 3, "left of and above the origin of the group");
+            Assert.AreEqual(0, bitmap.GetPixel(60, 30).R, 3);
+            Assert.AreEqual(255, bitmap.GetPixel(10, 25).R, 3);
+        }
+
         [TestMethod]
         public void Svg_WriteMasks_GivesEveryMaskAnIdOfItsOwn_AlsoInsideAPattern()
         {

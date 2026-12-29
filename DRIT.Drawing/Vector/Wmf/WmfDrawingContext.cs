@@ -99,6 +99,10 @@ namespace DRIT.Drawing.Vector.Wmf
         private Graphics? _backdropCacheGraphics;
         private ReplayState? _backdropCacheState;
         private int _backdropCachePosition;
+        private int _backdropScanPosition;
+        private int _backdropCacheLayers;
+        private int _backdropScanOpen;
+        private readonly Stack<bool> _backdropScanLayers = new Stack<bool>();
         private float _backdropCacheScale;
         private bool _disposed;
 
@@ -1169,17 +1173,39 @@ namespace DRIT.Drawing.Vector.Wmf
 
             if (count < _backdropCachePosition) return;
 
-            // the page at a command can be shown only where no layer is open
-            int depth = 0;
-            for (int i = 0; i < count; i++)
+            // the page at a command can be shown only where no layer that composites is open (a layer with opacity 1 and no mask draws straight to the page);
+            // the scan moves on from where it was, so that every command is looked at once, and is kept apart from the replay, which stands still while a layer is open
+            if (count < _backdropScanPosition)
             {
-                if (scene.Commands[i] is BeginLayerCommand) depth++;
-                else if (scene.Commands[i] is EndLayerCommand && depth > 0) depth--;
+                _backdropScanPosition = 0;
+                _backdropScanLayers.Clear();
+                _backdropScanOpen = 0;
             }
 
-            if (depth != 0) return;
+            for (; _backdropScanPosition < count; _backdropScanPosition++)
+            {
+                var command = scene.Commands[_backdropScanPosition];
+                if (command is BeginLayerCommand begin)
+                {
+                    bool composites = !begin.Options.IsTransparent;
+                    _backdropScanLayers.Push(composites);
+                    if (composites) _backdropScanOpen++;
+                }
+                else if (command is EndLayerCommand && _backdropScanLayers.Count > 0)
+                {
+                    if (_backdropScanLayers.Pop()) _backdropScanOpen--;
+                }
+            }
+
+            if (_backdropScanOpen != 0) return;
             for (int i = _backdropCachePosition; i < count; i++)
-                scene.Commands[i].Replay(_backdropCacheGraphics!, _backdropCacheState!);
+            {
+                var command = scene.Commands[i];
+                command.Replay(_backdropCacheGraphics!, _backdropCacheState!);
+                if (command is BeginLayerCommand) _backdropCacheLayers++;
+                else if (command is EndLayerCommand && _backdropCacheLayers > 0) _backdropCacheLayers--;
+            }
+
             _backdropCachePosition = count;
 
             target.DrawImage(_backdropCache, new RectangleF(0, 0, _width, _height), new RectangleF(0, 0, _backdropCache.Width, _backdropCache.Height), GraphicsUnit.Pixel, null);
@@ -1189,6 +1215,8 @@ namespace DRIT.Drawing.Vector.Wmf
         {
             if (_disposed) return;
             _disposed = true;
+            // the replay stops where the last part is, which can be inside a layer that draws straight to the page
+            while (_backdropCacheLayers-- > 0) _backdropCacheGraphics?.EndLayer();
             _backdropCacheGraphics?.Dispose();
             _backdropCache?.Dispose();
         }

@@ -98,5 +98,35 @@ namespace DRIT.Drawing.Tests.Vector
                 WmfDrawingContext.BackdropReplayLimit = before;
             }
         }
+
+        [TestMethod]
+        public void Wmf_PageWithVeryManyTranslucentParts_InALayerThatChangesNothing_KeepsWhatIsUnderTheLastOnes()
+        {
+            long before = WmfDrawingContext.BackdropReplayLimit;
+            WmfDrawingContext.BackdropReplayLimit = 100;
+            try
+            {
+                using var image = new SvgImage(120, 60, 96f, 96f);
+                using (var g = image.CreateGraphics())
+                {
+                    using var blue = new SolidBrush(Color.FromArgb(255, 0, 0, 255));
+                    g.FillRectangle(blue, 0, 0, 120, 60);
+                    using var half = new SolidBrush(Color.FromArgb(128, 255, 0, 0));
+                    g.BeginLayer(new DRIT.Drawing.Drawing2D.LayerOptions());   // opacity 1, no mask: the parts go straight to the page
+                    for (int i = 0; i < 40; i++)
+                        g.FillRectangle(half, 2 + i * 2, 10, 2, 40);
+                    g.EndLayer();
+                }
+
+                using var played = WmfPlayer.Render(Saved(image), 120, 60);
+
+                var late = played.GetPixel(2 + 39 * 2 + 1, 30);
+                Assert.IsTrue(late.G < 80, $"the last strip is over the blue: {late}");
+            }
+            finally
+            {
+                WmfDrawingContext.BackdropReplayLimit = before;
+            }
+        }
     }
 }
