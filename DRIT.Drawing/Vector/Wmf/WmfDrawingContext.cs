@@ -33,7 +33,8 @@ namespace DRIT.Drawing.Vector.Wmf
     internal sealed class WmfDrawingContext : IDrawingContext, IBackdropSource
     {
         private const long MaxRasterPixels = 32_000_000;
-        private const long MaxBackdropReplays = 4_000_000;
+        /// <summary>How many commands may be replayed to paint backdrops before the context keeps one running replay of the page instead (tests make it small).</summary>
+        internal static long BackdropReplayLimit = 4_000_000;
         private const long MaxImagePixels = 16_000_000;
         private const int MaxPolygonPoints = 32000;
 
@@ -92,6 +93,13 @@ namespace DRIT.Drawing.Vector.Wmf
         private readonly Stack<Frame> _frames = new Stack<Frame>();
         private readonly Dictionary<object, int> _depths = new Dictionary<object, int>();
         private long _backdropReplays;
+
+        // the page replayed once and advanced from one translucent part to the next: used when replaying it for every part would take too long
+        private Bitmap? _backdropCache;
+        private Graphics? _backdropCacheGraphics;
+        private ReplayState? _backdropCacheState;
+        private int _backdropCachePosition;
+        private float _backdropCacheScale;
         private bool _disposed;
 
         internal WmfDrawingContext(int width, int height, float dpiX = 96f, float dpiY = 96f)
@@ -822,13 +830,29 @@ namespace DRIT.Drawing.Vector.Wmf
                 var stringFormat = format ?? StringFormat.GenericDefault;
                 var segmented = RunSegmenter.Segment(s, font, options, stringFormat, options.Fallback);
                 var lines = TextLayoutEngine.Layout(segmented, layoutRect, stringFormat, _dpiX, _dpiY);
+
+                // DrawString cuts the text off at the layout rectangle unless NoClip is set. A text record has no such clip, so text that
+                // could reach beyond the rectangle is drawn as a picture, which gets the clip.
+                bool hasWidth = layoutRect.Width > 0f && layoutRect.Width < 1e6f;
+                bool hasHeight = layoutRect.Height > 0f && layoutRect.Height < 1e6f;
+                bool clipped = (stringFormat.FormatFlags & StringFormatFlags.NoClip) == 0 && (hasWidth || hasHeight);
+                const float slack = 0.5f;
                 foreach (var line in lines)
                 {
                     foreach (var run in line.Runs)
                     {
                         if (run.IsRTL || run.BidiLevel != 0 || line.TokenizeNativeText || run.Brush != null) return false;
                         if (!IsFontNameWritable(run.Font.Name) || !AreCharactersWritable(run.Text)) return false;
-                        runs.Add((run.Text, run.Font, run.X, run.Baseline, RunAdvances(line, run, _dpiY)));
+                        var advancesOfRun = RunAdvances(line, run, _dpiY);
+                        if (clipped)
+                        {
+                            float right = run.X;
+                            foreach (float advance in advancesOfRun) right += advance;
+                            if (hasWidth && (run.X < layoutRect.Left - slack || right > layoutRect.Right + slack)) return false;
+                            if (hasHeight && (run.Baseline - line.Ascent < layoutRect.Top - slack || run.Baseline + line.Descent > layoutRect.Bottom + slack)) return false;
+                        }
+
+                        runs.Add((run.Text, run.Font, run.X, run.Baseline, advancesOfRun));
                     }
                 }
             }
@@ -867,7 +891,8 @@ namespace DRIT.Drawing.Vector.Wmf
                 {
                     position += run.Advances[i] * scale;
                     double next = Math.Round(position);
-                    dx[i] = (int)Math.Max(0, next - rounded);
+                    // the delta is signed, as the dx of a text record is: an advance of less than zero moves the next character back
+                    dx[i] = (int)(next - rounded);
                     rounded += dx[i];
                 }
 
@@ -973,7 +998,15 @@ namespace DRIT.Drawing.Vector.Wmf
 
         private static bool HasAlpha(Bitmap bitmap)
         {
-            if (bitmap.PixelFormat != PixelFormat.Format32bppArgb && bitmap.PixelFormat != PixelFormat.Format32bppPArgb) return false;
+            // an indexed picture has alpha where its palette has an entry that is not opaque; the other formats where a pixel is
+            if ((bitmap.PixelFormat & PixelFormat.Indexed) != 0)
+            {
+                foreach (var entry in bitmap.Palette.Entries)
+                    if (entry.A != 255) return true;
+                return false;
+            }
+
+            if (!Image.IsAlphaPixelFormat(bitmap.PixelFormat)) return false;
             var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
@@ -1086,9 +1119,10 @@ namespace DRIT.Drawing.Vector.Wmf
             var scene = BackdropScene;
             if (scene == null) return;
             int count = Math.Min(position, scene.Commands.Count);
-            if (_backdropReplays + count > MaxBackdropReplays)
+            if (_backdropReplays + count > BackdropReplayLimit)
             {
-                return; // a page with very many translucent things: the paper is the backdrop from here on
+                PaintBackdropFromCache(target, scene, count);
+                return;
             }
 
             _backdropReplays += count;
@@ -1107,10 +1141,56 @@ namespace DRIT.Drawing.Vector.Wmf
             while (layers-- > 0) target.EndLayer();
         }
 
+        /// <summary>
+        /// A page with very many translucent parts: instead of replaying all the commands before each part, one replay of the page is kept and advanced, and the part
+        /// takes its backdrop from it (at the resolution of <see cref="RasterScale"/>). Inside a layer the page cannot be shown as it is, so the paper is the backdrop there.
+        /// </summary>
+        private void PaintBackdropFromCache(Graphics target, VectorScene scene, int count)
+        {
+            if (_backdropCache == null)
+            {
+                float scale = Math.Max(RasterScale, 1e-3f);
+                if ((double)_width * scale * _height * scale > MaxRasterPixels)
+                    scale = (float)Math.Sqrt(MaxRasterPixels / ((double)_width * _height));
+                _backdropCacheScale = scale;
+                _backdropCache = new Bitmap(Math.Max(1, (int)Math.Ceiling(_width * scale)), Math.Max(1, (int)Math.Ceiling(_height * scale)));
+                _backdropCacheGraphics = Graphics.FromImage(_backdropCache);
+                _backdropCacheGraphics.AntiAliasAtCorners = true;
+                using (var toBitmap = new Matrix())
+                {
+                    toBitmap.Scale(_backdropCache.Width / (float)_width, _backdropCache.Height / (float)_height);
+                    _backdropCacheGraphics.SetDeviceMatrix(toBitmap);
+                }
+
+                _backdropCacheGraphics.Clip = new Region();
+                _backdropCacheGraphics.Clear(Color.White);
+                _backdropCacheState = new ReplayState();
+            }
+
+            if (count < _backdropCachePosition) return;
+
+            // the page at a command can be shown only where no layer is open
+            int depth = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (scene.Commands[i] is BeginLayerCommand) depth++;
+                else if (scene.Commands[i] is EndLayerCommand && depth > 0) depth--;
+            }
+
+            if (depth != 0) return;
+            for (int i = _backdropCachePosition; i < count; i++)
+                scene.Commands[i].Replay(_backdropCacheGraphics!, _backdropCacheState!);
+            _backdropCachePosition = count;
+
+            target.DrawImage(_backdropCache, new RectangleF(0, 0, _width, _height), new RectangleF(0, 0, _backdropCache.Width, _backdropCache.Height), GraphicsUnit.Pixel, null);
+        }
+
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
+            _backdropCacheGraphics?.Dispose();
+            _backdropCache?.Dispose();
         }
     }
 }

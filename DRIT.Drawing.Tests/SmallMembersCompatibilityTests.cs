@@ -112,6 +112,18 @@ namespace DRIT.Drawing.Tests
         }
 
         [TestMethod]
+        public void AdjustableArrowCap_Clone_KeepsTheStrokeCaps()
+        {
+            using var cap = new AdjustableArrowCap(4, 5, true);
+            cap.SetStrokeCaps(LineCap.Round, LineCap.Square);
+
+            using var clone = (AdjustableArrowCap)cap.Clone();
+            clone.GetStrokeCaps(out var start, out var end);
+            Assert.AreEqual(LineCap.Round, start);
+            Assert.AreEqual(LineCap.Square, end);
+        }
+
+        [TestMethod]
         public void CustomLineCap_StrokeCaps()
         {
             using var cap = new CustomLineCap(null, new GraphicsPath(), LineCap.Round);

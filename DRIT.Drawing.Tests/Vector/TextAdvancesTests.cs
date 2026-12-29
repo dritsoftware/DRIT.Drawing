@@ -165,6 +165,47 @@ namespace DRIT.Drawing.Tests.Vector
         }
 
         [TestMethod]
+        public void Wmf_NegativeAdvance_IsWrittenAsANegativeDx()
+        {
+            using var image = Page(g =>
+            {
+                using var font = Font();
+                using var brush = new SolidBrush(Color.Black);
+                g.DrawString("ab", font, brush, new RectangleF(100, 10, 180, 30), StringFormat.GenericTypographic, new[] { -10f, 20f });
+            });
+
+            var wmf = Saved(image, ImageFormat.Wmf);
+            var text = WmfPlayer.Records(wmf).Single(r => r.Function == 0x0A32);
+            int dxAt = text.Offset + 6 + 8 + 2;
+            Assert.AreEqual(-10, BitConverter.ToInt16(wmf, dxAt), "the second character is 10 to the left of the first");
+            Assert.AreEqual(20, BitConverter.ToInt16(wmf, dxAt + 2));
+        }
+
+        [TestMethod]
+        public void Wmf_TextThatTheLayoutRectangleCutsOff_IsAPictureWithTheClip()
+        {
+            using var clipped = Page(g =>
+            {
+                using var font = Font();
+                using var brush = new SolidBrush(Color.Black);
+                var format = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.None };
+                g.DrawString("A long line of text that does not fit in the box", font, brush, new RectangleF(10, 10, 60, 30), format);
+            });
+            var clippedRecords = WmfPlayer.Records(Saved(clipped, ImageFormat.Wmf));
+            Assert.IsFalse(clippedRecords.Any(r => r.Function == 0x0A32), "a text record has no clip to the layout rectangle");
+            Assert.IsTrue(clippedRecords.Any(r => r.Function == 0x0F43), "the text is a bitmap");
+
+            using var unclipped = Page(g =>
+            {
+                using var font = Font();
+                using var brush = new SolidBrush(Color.Black);
+                var format = new StringFormat { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip, Trimming = StringTrimming.None };
+                g.DrawString("A long line of text that does not fit in the box", font, brush, new RectangleF(10, 10, 60, 30), format);
+            });
+            Assert.IsTrue(WmfPlayer.Records(Saved(unclipped, ImageFormat.Wmf)).Any(r => r.Function == 0x0A32), "NoClip: the text is not cut off, so it is text");
+        }
+
+        [TestMethod]
         public void Wmf_Text_IsWhereTheDirectDrawingPutsIt()
         {
             using var image = Page(g =>
@@ -248,6 +289,58 @@ namespace DRIT.Drawing.Tests.Vector
 
             StringAssert.Contains(svg, "x=\"10 40 70 100 130\"");
             StringAssert.Contains(svg, ">Hello<");
+        }
+
+        [TestMethod]
+        public void Svg_ACharacterAboveU10000_HasOnePositionAndBothAdvances()
+        {
+            // "😀A": the emoji is two UTF-16 units whose advances add up to the width of the emoji (12 + 8)
+            const string text = "\U0001F600A";
+            using var image = Page(g =>
+            {
+                using var font = Font();
+                using var brush = new SolidBrush(Color.Black);
+                g.DrawString(text, font, brush, new RectangleF(10, 10, 280, 30), StringFormat.GenericTypographic, new[] { 12f, 8f, 10f });
+            });
+            using var stream = new MemoryStream();
+            image.Save(stream, new SvgEncoderParameters { TextMode = SvgTextMode.Text });
+            var svg = Encoding.UTF8.GetString(stream.ToArray());
+
+            StringAssert.Contains(svg, "x=\"10 30\"");
+        }
+
+        [TestMethod]
+        public void Svg_PositionsOfACharacterAboveU10000_AreReadAsAdvancesOfTheUtf16Units()
+        {
+            const string text = "\U0001F600A";
+            var scene = SvgReader.ReadString(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"50\">" +
+                "<text font-family=\"Arial\" font-size=\"20\"><tspan x=\"100 120\" y=\"30\">" + text + "</tspan></text></svg>");
+            var command = scene!.Commands.OfType<DrawStringCommand>().Single();
+
+            Assert.AreEqual(text, command.Text);
+            Assert.IsNotNull(command.Advances, "the positions are kept");
+            Assert.AreEqual(3, command.Advances!.Count, "one advance for each UTF-16 unit");
+            Assert.AreEqual(20f, command.Advances[0], 0.01f, "the whole advance of the emoji");
+            Assert.AreEqual(0f, command.Advances[1], 0.01f);
+        }
+
+        [TestMethod]
+        public void Graphics_DrawString_DrawsACharacterAboveU10000_OnceAndMovesPastBothAdvances()
+        {
+            using var bitmap = new Bitmap(120, 40);
+            using (var g = Graphics.FromImage(bitmap))
+            using (var font = Font())
+            using (var brush = new SolidBrush(Color.Black))
+            {
+                g.Clear(Color.White);
+                g.DrawString("\U0001F600I", font, brush, new RectangleF(0, 5, 100, 30), StringFormat.GenericTypographic, new[] { 30f, 20f, 10f });
+            }
+
+            // the I stands 50 pixels after the start, where both advances of the emoji put it
+            var columns = InkColumns(bitmap);
+            Assert.IsTrue(columns.Any(c => c >= 50 && c < 60), "the I after both advances");
+            Assert.IsFalse(columns.Any(c => c >= 36 && c < 50), "nothing is drawn for the low surrogate after the first advance");
         }
 
         [TestMethod]

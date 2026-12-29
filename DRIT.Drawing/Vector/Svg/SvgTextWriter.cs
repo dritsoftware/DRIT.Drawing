@@ -68,11 +68,15 @@ namespace DRIT.Drawing.Vector.Svg
             float ascent = family.GetCellAscent(style) * em / Math.Max(1, family.GetEmHeight(style));
             var xs = new System.Text.StringBuilder();
             float x = layoutRect.X;
+            // SVG positions are listed for Unicode characters, and the advances for UTF-16 units: a surrogate pair is one position, and
+            // the next character starts after both of its advances
             for (int i = 0; i < text.Length; i++)
             {
                 if (i > 0) xs.Append(' ');
                 xs.Append(x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
                 x += advances[i];
+                if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                    x += advances[++i];
             }
 
             _w.WriteStartElement("text");

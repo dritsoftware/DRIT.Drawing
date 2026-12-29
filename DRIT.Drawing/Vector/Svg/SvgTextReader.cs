@@ -132,16 +132,35 @@ namespace DRIT.Drawing.Vector.Svg
 
             // a position for every character: the advances are the distances between them (the last one is the font's own)
             float[]? advances = null;
-            if (xs.Length > 1 && xs.Length == text.Length && raw == text)
+            // (SVG lists a position for each Unicode character; the advances have one entry for each UTF-16 unit, and a surrogate pair
+            // has its whole advance in the first entry)
+            int characters = CountCharacters(text);
+            if (xs.Length > 1 && xs.Length == characters && raw == text)
             {
-                advances = new float[xs.Length];
-                for (int i = 0; i + 1 < xs.Length; i++) advances[i] = xs[i + 1] - xs[i];
-                advances[xs.Length - 1] = xs.Length > 1 ? advances[xs.Length - 2] : 0f;
+                var perCharacter = new float[xs.Length];
+                for (int i = 0; i + 1 < xs.Length; i++) perCharacter[i] = xs[i + 1] - xs[i];
+                perCharacter[xs.Length - 1] = perCharacter[xs.Length - 2];
+                advances = new float[text.Length];
+                for (int unit = 0, character = 0; unit < text.Length; unit++, character++)
+                {
+                    advances[unit] = perCharacter[character];
+                    if (char.IsHighSurrogate(text[unit]) && unit + 1 < text.Length && char.IsLowSurrogate(text[unit + 1]))
+                        unit++;
+                }
                 format = new StringFormat(format) { Alignment = StringAlignment.Near };
                 layoutRect = new RectangleF(textX, textY - ascent, layoutWidth, font.CellHeight);
             }
 
             return (text, font, brush, layoutRect, format, advances);
+        }
+
+        private static int CountCharacters(string text)
+        {
+            int count = 0;
+            for (int i = 0; i < text.Length; i++, count++)
+                if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                    i++;
+            return count;
         }
 
         private static float[] ParseList(string? value)

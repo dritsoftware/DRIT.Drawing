@@ -55,12 +55,23 @@ namespace DRIT.Drawing.Vector.Svg
     /// Internal parsing context that maintains the state stack, defs table,
     /// and the recording graphics surface.
     /// </summary>
-    // a <mask> as the brush that a layer is masked with
+    // a <mask>: its content, drawn when a group uses it (in the coordinates of that group), and whether it masks by the alpha of its content instead of the luminance
     internal sealed class SvgMaskDef
     {
-        internal SvgMaskDef(Brush? brush) => Brush = brush;
+        internal SvgMaskDef(System.Xml.Linq.XElement content, RectangleF? region, bool alphaOnly)
+        {
+            Content = content;
+            Region = region;
+            AlphaOnly = alphaOnly;
+        }
 
-        internal Brush? Brush { get; }
+        internal System.Xml.Linq.XElement Content { get; }
+
+        /// <summary>The area of the mask (<c>x</c>, <c>y</c>, <c>width</c> and <c>height</c> in user space), or null when it is the area of the group (the default is relative to the bounding box).</summary>
+        internal RectangleF? Region { get; }
+
+        /// <summary><c>mask-type="alpha"</c>: the mask is the alpha of its content; otherwise its luminance times its alpha.</summary>
+        internal bool AlphaOnly { get; }
     }
 
     internal sealed class SvgReadContext : IDisposable
@@ -231,11 +242,15 @@ namespace DRIT.Drawing.Vector.Svg
                     CurrentStyle = savedStyle;
                     break;
 
+                case "mask":
+                    ReadMaskDef(reader);
+                    CurrentStyle = savedStyle;
+                    break;
+
                 case "title":
                 case "desc":
                 case "metadata":
-                case "mask":
-                    ReadMaskDef(reader);
+                    SkipChildren(reader);
                     CurrentStyle = savedStyle;
                     break;
 
@@ -292,7 +307,7 @@ namespace DRIT.Drawing.Vector.Svg
 
                 if (Defs.TryGetValue(maskId, out var maskDef) && maskDef is SvgMaskDef mask)
                 {
-                    maskBrush = mask.Brush;
+                    maskBrush = BuildMaskBrush(mask);
                 }
             }
 
@@ -386,6 +401,9 @@ namespace DRIT.Drawing.Vector.Svg
                         break;
                     case "pattern":
                         ReadPatternDef(reader);
+                        break;
+                    case "mask":
+                        ReadMaskDef(reader);
                         break;
                     default:
                         // Store other defs (shapes for <use>) by id
@@ -507,110 +525,139 @@ namespace DRIT.Drawing.Vector.Svg
                 Defs[gd.Id] = gd;
         }
 
-        // A <mask>: the brush of the first shape in it (a layer's mask is a brush; the shape that carries it is taken to cover the page), in the coordinates of the
-        // group that uses the mask, so a transform on the shape or on groups around it becomes a transform of the brush.
+        // A <mask>: kept as it is and drawn where a group uses it, because what it masks is in the coordinates of that group.
         private void ReadMaskDef(XmlReader reader)
         {
             string? id = reader.GetAttribute("id");
-            if (reader.IsEmptyElement)
+            string? maskType = reader.GetAttribute("mask-type");
+            string? styleText = reader.GetAttribute("style");
+            if (styleText != null)
             {
-                return;
+                foreach (var declaration in styleText.Split(';'))
+                {
+                    int colon = declaration.IndexOf(':');
+                    if (colon > 0 && declaration.Substring(0, colon).Trim().Equals("mask-type", StringComparison.OrdinalIgnoreCase))
+                        maskType = declaration.Substring(colon + 1).Trim();
+                }
             }
 
-            Brush? brush = null;
-            int depth = reader.Depth;
-            while (reader.Read())
+            RectangleF? region = null;
+            bool userSpace = string.Equals(reader.GetAttribute("maskUnits"), "userSpaceOnUse", StringComparison.OrdinalIgnoreCase);
+            if (userSpace && reader.GetAttribute("width") != null && reader.GetAttribute("height") != null)
             {
-                if (reader.NodeType == XmlNodeType.EndElement && reader.Depth <= depth) break;
-                if (reader.NodeType != XmlNodeType.Element || brush != null) continue;
+                region = new RectangleF(
+                    SvgStyleParser.ParseFloat(reader.GetAttribute("x"), 0f), SvgStyleParser.ParseFloat(reader.GetAttribute("y"), 0f),
+                    SvgStyleParser.ParseFloat(reader.GetAttribute("width"), 0f), SvgStyleParser.ParseFloat(reader.GetAttribute("height"), 0f));
+            }
 
-                var style = new SvgStyle();
-                var attrs = SvgStyleParser.ApplyAttributes(reader, style);
-                string name = reader.LocalName;
-                bool empty = reader.IsEmptyElement;
-                if (name == "g")
-                {
-                    // a group around the shape: its transform is part of the brush's coordinate system
-                    string? gt = GetValue(attrs, "transform");
-                    var shape = ReadFirstMaskShape(reader, gt);
-                    if (shape != null) brush = shape;
-                    if (!empty) { /* the end element of the group is consumed by ReadFirstMaskShape */ }
-                    continue;
-                }
-
-                brush = MaskBrushOf(name, attrs, style, null);
-                SkipChildren(reader);
+            System.Xml.Linq.XElement element;
+            if (reader.IsEmptyElement)
+            {
+                element = new System.Xml.Linq.XElement("mask");
+            }
+            else
+            {
+                using var subtree = reader.ReadSubtree();
+                element = System.Xml.Linq.XElement.Load(subtree);
+                // ReadSubtree leaves the reader on the end element; the caller reads on from there
             }
 
             if (!string.IsNullOrEmpty(id))
-                Defs[id] = new SvgMaskDef(brush);
+                Defs[id!] = new SvgMaskDef(element, region, string.Equals(maskType?.Trim(), "alpha", StringComparison.OrdinalIgnoreCase));
         }
 
-        private Brush? ReadFirstMaskShape(XmlReader reader, string? outerTransform)
+        // The brush that masks a layer: what the mask draws, over the part of the group's own coordinates that can be seen (or the area of the mask), as white with the
+        // coverage of the mask for alpha. Outside what the mask draws it is transparent, so it hides the group there.
+        private Brush? BuildMaskBrush(SvgMaskDef mask)
         {
-            if (reader.IsEmptyElement) return null;
-            Brush? brush = null;
-            int depth = reader.Depth;
-            while (reader.Read())
+            if (_graphics == null) return null;
+            Brush Hide() => new SolidBrush(Color.FromArgb(0, 255, 255, 255));
+
+            using var toDevice = _graphics.Transform;
+            var e = toDevice.Elements;
+            double determinant = Math.Abs((double)e[0] * e[3] - (double)e[1] * e[2]);
+            if (!toDevice.IsInvertible || !(determinant > 1e-12)) return Hide();
+
+            using var inverse = toDevice.Clone();
+            inverse.Invert();
+            var corners = new[] { new PointF(0f, 0f), new PointF(Scene.Width, 0f), new PointF(Scene.Width, Scene.Height), new PointF(0f, Scene.Height) };
+            inverse.TransformPoints(corners);
+            float left = Math.Min(Math.Min(corners[0].X, corners[1].X), Math.Min(corners[2].X, corners[3].X));
+            float top = Math.Min(Math.Min(corners[0].Y, corners[1].Y), Math.Min(corners[2].Y, corners[3].Y));
+            float right = Math.Max(Math.Max(corners[0].X, corners[1].X), Math.Max(corners[2].X, corners[3].X));
+            float bottom = Math.Max(Math.Max(corners[0].Y, corners[1].Y), Math.Max(corners[2].Y, corners[3].Y));
+            if (mask.Region is RectangleF area)
             {
-                if (reader.NodeType == XmlNodeType.EndElement && reader.Depth <= depth) break;
-                if (reader.NodeType != XmlNodeType.Element || brush != null) continue;
-                var style = new SvgStyle();
-                var attrs = SvgStyleParser.ApplyAttributes(reader, style);
-                string name = reader.LocalName;
-                if (name == "g")
+                left = Math.Max(left, area.Left); top = Math.Max(top, area.Top);
+                right = Math.Min(right, area.Right); bottom = Math.Min(bottom, area.Bottom);
+            }
+
+            // whole units of the group's coordinates, so that a mask drawn at the scale of the page falls on the pixels of the page
+            left = (float)Math.Floor(left); top = (float)Math.Floor(top); right = (float)Math.Ceiling(right); bottom = (float)Math.Ceiling(bottom);
+            if (!(right > left) || !(bottom > top)) return Hide();
+            // a transparent margin: a clamped texture repeats its edge pixels, and the mask must not go on outside what it draws
+            left -= 1f; top -= 1f; right += 1f; bottom += 1f;
+            if (right - left > 1e6f || bottom - top > 1e6f) return null;
+
+            int sceneWidth = (int)(right - left), sceneHeight = (int)(bottom - top);
+            double scale = Math.Sqrt(determinant);
+            const double MaxPixels = 16_000_000;
+            if ((double)sceneWidth * scale * sceneHeight * scale > MaxPixels) scale = Math.Sqrt(MaxPixels / ((double)sceneWidth * sceneHeight));
+            int bitmapWidth = (int)Math.Max(1.0, Math.Min(16384.0, Math.Ceiling(sceneWidth * scale)));
+            int bitmapHeight = (int)Math.Max(1.0, Math.Min(16384.0, Math.Ceiling(sceneHeight * scale)));
+
+            using var nested = new SvgReadContext(Defs);
+            nested.BeginScene(sceneWidth, sceneHeight, -left, -top);
+            using (var contentReader = mask.Content.CreateReader())
+            {
+                contentReader.Read();
+                nested.ReadChildren(contentReader);
+            }
+
+            DRIT.Drawing.Imaging.Bitmap drawn;
+            using (var image = new DRIT.Drawing.Imaging.SvgImage(nested.Scene))
+            {
+                drawn = image.RenderToBitmap(bitmapWidth, bitmapHeight);
+            }
+
+            var rect = new Rectangle(0, 0, bitmapWidth, bitmapHeight);
+            var data = drawn.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                var row = new byte[bitmapWidth * 4];
+                for (int y = 0; y < bitmapHeight; y++)
                 {
-                    brush = ReadFirstMaskShape(reader, Combine(outerTransform, GetValue(attrs, "transform")));
-                    continue;
-                }
+                    var line = IntPtr.Add(data.Scan0, y * data.Stride);
+                    System.Runtime.InteropServices.Marshal.Copy(line, row, 0, row.Length);
+                    for (int x = 0; x < bitmapWidth; x++)
+                    {
+                        int i = x * 4;
+                        byte alpha = row[i + 3];
+                        byte value = alpha;
+                        if (!mask.AlphaOnly && alpha != 0)
+                        {
+                            // luminance of the colour (sRGB coefficients of the SVG specification) times the alpha
+                            double luminance = 0.2125 * row[i + 2] + 0.7154 * row[i + 1] + 0.0721 * row[i];
+                            value = (byte)Math.Min(255.0, Math.Round(luminance * alpha / 255.0));
+                        }
 
-                brush = MaskBrushOf(name, attrs, style, outerTransform);
-                SkipChildren(reader);
-            }
+                        row[i] = row[i + 1] = row[i + 2] = 255;
+                        row[i + 3] = value;
+                    }
 
-            return brush;
-        }
-
-        private static string? Combine(string? outer, string? inner)
-        {
-            if (string.IsNullOrWhiteSpace(outer)) return inner;
-            if (string.IsNullOrWhiteSpace(inner)) return outer;
-            return outer + " " + inner;
-        }
-
-        private Brush? MaskBrushOf(string element, Dictionary<string, string> attrs, SvgStyle style, string? outerTransform)
-        {
-            switch (element)
-            {
-                case "rect":
-                case "circle":
-                case "ellipse":
-                case "line":
-                case "polyline":
-                case "polygon":
-                case "path":
-                    break;
-                default:
-                    return null;
-            }
-
-            if (!style.HasFill) return null;
-            Brush? brush = SvgBrushReader.ResolveBrush(style.Fill, Defs);
-            brush = SvgBrushReader.ApplyOpacity(brush, SvgStyleParser.ParseFloat(style.FillOpacity, 1f));
-            if (brush == null) return null;
-
-            string? transform = Combine(outerTransform, GetValue(attrs, "transform"));
-            if (!string.IsNullOrWhiteSpace(transform))
-            {
-                using var m = SvgTransformParser.Parse(transform);
-                switch (brush)
-                {
-                    case LinearGradientBrush linear: linear.MultiplyTransform(m, MatrixOrder.Append); break;
-                    case RadialGradientBrush radial: radial.MultiplyTransform(m, MatrixOrder.Append); break;
-                    case TextureBrush texture: texture.MultiplyTransform(m, MatrixOrder.Append); break;
+                    System.Runtime.InteropServices.Marshal.Copy(row, 0, line, row.Length);
                 }
             }
+            finally
+            {
+                drawn.UnlockBits(data);
+            }
 
+            var brush = new TextureBrush(drawn, WrapMode.Clamp);
+            var placement = new Matrix();
+            placement.Scale(sceneWidth / (float)bitmapWidth, sceneHeight / (float)bitmapHeight);
+            placement.Translate(left, top, MatrixOrder.Append);
+            brush.Transform = placement;
             return brush;
         }
 

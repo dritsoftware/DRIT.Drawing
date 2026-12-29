@@ -319,7 +319,6 @@ namespace DRIT.Drawing.Vector.Svg
 
         // ── Layers ────────────────────────────────────────────────────────────
 
-        private int _maskCounter;
         private readonly Stack<bool> _layerGroups = new Stack<bool>();
 
         // A layer is a group with an opacity and a mask: <g opacity="..." mask="url(#id)" clip-path="..."> around its content. The mask is a <mask> written just
@@ -337,7 +336,7 @@ namespace DRIT.Drawing.Vector.Svg
             var maskBrush = LayerMasks.AlphaOnlyOf(options);
             if (maskBrush != null)
             {
-                var id = "mask" + (++_maskCounter);
+                var id = _defs.NextMaskId();
                 maskRef = "url(#" + id + ")";
                 _w.WriteStartElement("mask");
                 _w.WriteAttribute("id", id);
