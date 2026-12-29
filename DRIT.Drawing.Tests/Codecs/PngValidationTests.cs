@@ -26,7 +26,8 @@ public sealed class PngValidationTests
     {
         byte[] bytes = MakeStaticPng();
         int ihdr = FindChunk(bytes, "IHDR");
-        bytes[ihdr + 8 + 8] = 4;
+        bytes[ihdr + 8 + 8] = 4;    // a bit depth of 4 ...
+        bytes[ihdr + 8 + 9] = 2;    // ... is not allowed for RGB
         RewriteChunkCrc(bytes, ihdr);
 
         Assert.ThrowsException<InvalidDataException>(() => Decode(bytes));
@@ -59,7 +60,7 @@ public sealed class PngValidationTests
     private static Bitmap Decode(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
-        return new Bitmap(stream);
+        return new Bitmap(stream, ImageDecodeLimits.Default);
     }
 
     private static byte[] MakeStaticPng()

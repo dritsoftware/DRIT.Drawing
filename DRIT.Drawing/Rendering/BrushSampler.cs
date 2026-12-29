@@ -17,6 +17,9 @@ namespace DRIT.Drawing.Rendering
             if (brush is LinearGradientBrush linear)
                 return GradientEvaluator.SampleLinear(linear, x, y);
 
+            if (brush is RadialGradientBrush radial)
+                return GradientEvaluator.SampleRadial(radial, x, y);
+
             if (brush is PathGradientBrush path)
                 return GradientEvaluator.SamplePath(path, x, y);
 
@@ -24,7 +27,7 @@ namespace DRIT.Drawing.Rendering
                 return TextureSampler.Sample(texture, x, y, interpolation);
 
             if (brush is HatchBrush hatch)
-                return HatchRenderer.Sample(hatch, (int)Math.Floor(x), (int)Math.Floor(y));
+                return HatchRenderer.Sample(hatch, (int)Math.Floor(x / hatch.SampleScale) + hatch.PatternOffset.X, (int)Math.Floor(y / hatch.SampleScale) + hatch.PatternOffset.Y);
 
             return Color.Black;
         }

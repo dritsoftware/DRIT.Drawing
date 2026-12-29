@@ -29,7 +29,7 @@ namespace DRIT.Drawing.Rendering
             if (path == null) throw new ArgumentNullException(nameof(path));
 
             GraphicsPath flat = path.Clone();
-            flat.Flatten(null, flatness);
+            flat.FlattenExact(null, flatness);
 
             PointF[] points = flat.PathPoints;
             byte[] types = flat.PathTypes;

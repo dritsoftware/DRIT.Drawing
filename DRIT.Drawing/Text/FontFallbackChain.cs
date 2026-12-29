@@ -40,6 +40,19 @@ namespace DRIT.Drawing.Text
         /// </summary>
         public FontFamily? Resolve(uint codePoint, FontStyle style)
         {
+            // pictographs come from an emoji font when there is one: the symbol fonts have only plain outlines of them
+            if (codePoint >= 0x1F300 && codePoint <= 0x1FAFF)
+            {
+                foreach (var family in _families)
+                {
+                    if (family.Name.IndexOf("Emoji", StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    var emojiFace = family.GetFontFace(style);
+                    if (emojiFace != null && emojiFace.Encoding.HasGlyph(codePoint))
+                        return family;
+                }
+            }
+
             foreach (var family in _families)
             {
                 var face = family.GetFontFace(style);
@@ -55,6 +68,14 @@ namespace DRIT.Drawing.Text
         /// families are installed.
         /// </summary>
         public static FontFallbackChain CreateDefault()
+            => Build();
+
+        private static FontFallbackChain? _shared;
+
+        /// <summary>The default chain, made once: drawing and measuring text take it for every call that has no chain of its own.</summary>
+        internal static FontFallbackChain Shared => _shared ??= Build();
+
+        private static FontFallbackChain Build()
         {
             var chain = new FontFallbackChain();
 
@@ -65,7 +86,8 @@ namespace DRIT.Drawing.Text
                 {
                     "Segoe UI", "Segoe UI Symbol", "Segoe UI Emoji",
                     "Segoe UI Historic", "Tahoma", "Arial Unicode MS",
-                    "Microsoft YaHei", "Microsoft JhengHei", "SimSun", "NSimSun",
+                    "Nirmala UI", "Leelawadee UI", "Malgun Gothic", "Gadugi", "Ebrima", "Myanmar Text",
+                    "Microsoft YaHei", "Microsoft JhengHei", "Yu Gothic", "Meiryo", "SimSun", "NSimSun", "SimSun-ExtB", "MingLiU-ExtB",
                     "Arial", "Times New Roman"
                 };
             }
@@ -74,6 +96,8 @@ namespace DRIT.Drawing.Text
                 candidateNames = new[]
                 {
                     "DejaVu Sans", "Noto Sans", "Noto Sans Symbols",
+                    "Noto Sans Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "Noto Sans Thai",
+                    "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR",
                     "Noto Color Emoji", "Liberation Sans"
                 };
             }
@@ -82,7 +106,7 @@ namespace DRIT.Drawing.Text
                 candidateNames = new[]
                 {
                     "Helvetica Neue", "Apple Color Emoji",
-                    "Apple Symbols", "Geneva"
+                    "Apple Symbols", "Geneva", "Apple SD Gothic Neo", "PingFang SC", "Hiragino Sans"
                 };
             }
             else

@@ -281,8 +281,9 @@ namespace DRIT.Drawing.Drawing2D
         Min                     = Horizontal,
 
         /// <summary>
-        /// Maximum hatch style value.
+        /// Maximum hatch style value, as System.Drawing defines it (<c>Cross</c>, 4). It is not the largest style: use
+        /// <see cref="SolidDiamond"/> as the upper bound of the defined styles.
         /// </summary>
-        Max                     = SolidDiamond,
+        Max                     = LargeGrid,
     }
 }

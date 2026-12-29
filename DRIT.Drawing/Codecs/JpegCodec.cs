@@ -18,8 +18,11 @@ namespace DRIT.Drawing.Codecs
 
         public Bitmap Decode(Stream stream)
         {
-            var decoder = new Jpeg.JpegDecoder();
-            return decoder.Decode(stream);
+            var decoder = new Jpeg.JpegDecoder { Reduced = CodecValidation.Reduced };
+            Bitmap bitmap = decoder.Decode(stream);
+            foreach (string warning in decoder.Warnings)
+                bitmap.AddDecodeWarning(warning);
+            return bitmap;
         }
 
         // ─── Encode ──────────────────────────────────────────────────────────────

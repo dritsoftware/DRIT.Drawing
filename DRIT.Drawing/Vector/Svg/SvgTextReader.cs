@@ -29,13 +29,16 @@ namespace DRIT.Drawing.Vector.Svg
         /// The reader must be positioned on the text start element; reads
         /// through the end element.
         /// </summary>
-        public (string Text, DRIT.Drawing.Text.Font Font, Brush? Brush, RectangleF LayoutRect, StringFormat? Format)?
+        public (string Text, DRIT.Drawing.Text.Font Font, Brush? Brush, RectangleF LayoutRect, StringFormat? Format, float[]? Advances)?
             ReadText(XmlReader reader, SvgStyle style)
         {
             var attrs = SvgStyleParser.ApplyAttributes(reader, style);
 
-            float x = SvgShapeReader.GetFloat(attrs, "x");
-            float y = SvgShapeReader.GetFloat(attrs, "y");
+            // x is a list when every character has a position of its own
+            float[] xs = ParseList(SvgShapeReader.GetValue(attrs, "x"));
+            float x = xs.Length > 0 ? xs[0] : 0f;
+            float y = ParseList(SvgShapeReader.GetValue(attrs, "y")) is { Length: > 0 } ys ? ys[0] : 0f;
+            bool positioned = xs.Length > 0 || attrs.ContainsKey("y");
             float dx = SvgShapeReader.GetFloat(attrs, "dx");
             float dy = SvgShapeReader.GetFloat(attrs, "dy");
 
@@ -66,6 +69,7 @@ namespace DRIT.Drawing.Vector.Svg
             float textY = y + dy;
             var sb = new System.Text.StringBuilder();
             float curX = textX;
+            bool firstTspan = true;
 
             if (!reader.IsEmptyElement)
             {
@@ -83,10 +87,18 @@ namespace DRIT.Drawing.Vector.Svg
                              reader.LocalName == "tspan")
                     {
                         var tspanAttrs = SvgStyleParser.ApplyAttributes(reader, style.Clone());
-                        float tsX = tspanAttrs.TryGetValue("x", out var xVal)
-                            ? SvgStyleParser.ParseFloat(xVal) : curX;
-                        float tsY = tspanAttrs.TryGetValue("y", out var yVal)
-                            ? SvgStyleParser.ParseFloat(yVal) : textY;
+                        var tsXs = ParseList(SvgShapeReader.GetValue(tspanAttrs, "x"));
+                        float tsX = tsXs.Length > 0 ? tsXs[0] : curX;
+                        float tsY = ParseList(SvgShapeReader.GetValue(tspanAttrs, "y")) is { Length: > 0 } tsYs ? tsYs[0] : textY;
+                        if (firstTspan && !positioned)
+                        {
+                            // the text is placed by its first span
+                            xs = tsXs;
+                            textX = tsX + dx;
+                            textY = tsY + dy;
+                        }
+
+                        firstTspan = false;
 
                         if (sb.Length > 0 && !sb[sb.Length - 1].Equals(' '))
                             sb.Append(' ');
@@ -99,7 +111,8 @@ namespace DRIT.Drawing.Vector.Svg
                 }
             }
 
-            string text = sb.ToString().Trim();
+            string raw = sb.ToString();
+            string text = raw.Trim();
             if (string.IsNullOrEmpty(text) || brush == null)
             {
                 font.Dispose();
@@ -107,10 +120,37 @@ namespace DRIT.Drawing.Vector.Svg
                 return null;
             }
 
-            // Layout rect: start at (textX, textY), wide enough for the text
-            var layoutRect = new RectangleF(textX, textY - font.Height, 10000f, font.Height);
+            // Layout rect: wide enough for the text, with the anchor point (textX, textY) at its left edge (start),
+            // its middle (middle) or its right edge (end), so that the alignment of the format puts the text on the anchor
+            const float layoutWidth = 10000f;
+            float layoutX = format.Alignment == StringAlignment.Center ? textX - layoutWidth / 2
+                          : format.Alignment == StringAlignment.Far ? textX - layoutWidth
+                          : textX;
+            var family = font.FontFamily;
+            float ascent = family.GetCellAscent(font.Style) * font.Size / Math.Max(1, family.GetEmHeight(font.Style));
+            var layoutRect = new RectangleF(layoutX, textY - ascent, layoutWidth, font.CellHeight);
 
-            return (text, font, brush, layoutRect, format);
+            // a position for every character: the advances are the distances between them (the last one is the font's own)
+            float[]? advances = null;
+            if (xs.Length > 1 && xs.Length == text.Length && raw == text)
+            {
+                advances = new float[xs.Length];
+                for (int i = 0; i + 1 < xs.Length; i++) advances[i] = xs[i + 1] - xs[i];
+                advances[xs.Length - 1] = xs.Length > 1 ? advances[xs.Length - 2] : 0f;
+                format = new StringFormat(format) { Alignment = StringAlignment.Near };
+                layoutRect = new RectangleF(textX, textY - ascent, layoutWidth, font.CellHeight);
+            }
+
+            return (text, font, brush, layoutRect, format, advances);
+        }
+
+        private static float[] ParseList(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return Array.Empty<float>();
+            var parts = value!.Split(new[] { ' ', ',', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var result = new List<float>(parts.Length);
+            foreach (var part in parts) result.Add(SvgStyleParser.ParseFloat(part));
+            return result.ToArray();
         }
 
         private static string ReadElementText(XmlReader reader)

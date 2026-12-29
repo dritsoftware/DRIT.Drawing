@@ -45,7 +45,8 @@ namespace DRIT.Drawing.Vector.Emf
             writer.Write(type);
             writer.Write(flags);
             writer.Write((uint)(12 + paddedLength));
-            writer.Write((uint)data.Length);
+            // GDI+ reads DataSize as the size of the data with its padding (Size - 12) and stops enumerating the metafile at a record whose DataSize is not a multiple of 4
+            writer.Write((uint)paddedLength);
             writer.Write(data);
             for (int i = data.Length; i < paddedLength; i++)
                 writer.Write((byte)0);

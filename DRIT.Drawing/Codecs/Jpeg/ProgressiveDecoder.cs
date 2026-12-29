@@ -35,6 +35,10 @@ namespace DRIT.Drawing.Codecs.Jpeg
             if (scan.Components.Length == 0)
                 throw new InvalidDataException("SOS scan contains no components.");
 
+            // The caller does not decode a scan whose coefficients are all dropped, but the buffer must not be handed one either.
+            if (buffer.Layout.OnlyDc && scan.Ss > 0)
+                throw new InvalidOperationException("An AC scan cannot be decoded into a buffer that keeps only the DC coefficient.");
+
             int[] scanToFrame = BuildScanToFrameMap(scan);
             int[] dcPredictors = new int[_frame.Components.Length];
             int eobRun = 0;
@@ -140,6 +144,9 @@ namespace DRIT.Drawing.Codecs.Jpeg
             }
         }
 
+        /// <summary>Edge of the decoded block in samples: 8 for the full size, 4, 2 or 1 for a reduced decode.</summary>
+        public int BlockSize { get; set; } = 8;
+
         public EntropyDecodeResult BuildImageData(CoefficientBuffer buffer)
         {
             if (buffer == null) throw new ArgumentNullException(nameof(buffer));
@@ -156,8 +163,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
             {
                 int blocksX = buffer.GetBlocksX(componentIndex);
                 int blocksY = buffer.GetBlocksY(componentIndex);
-                int width = blocksX * 8;
-                int height = blocksY * 8;
+                int width = blocksX * BlockSize;
+                int height = blocksY * BlockSize;
 
                 planeWidths[componentIndex] = width;
                 planeHeights[componentIndex] = height;
@@ -166,20 +173,18 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 int qtId = _frame.Components[componentIndex].QuantizationTableId;
                 var quant = _quantTables[qtId] ?? throw new InvalidDataException($"Missing quantization table {qtId}.");
 
-                short[] source = buffer.GetComponentData(componentIndex);
-
                 for (int by = 0; by < blocksY; by++)
                 {
                     for (int bx = 0; bx < blocksX; bx++)
                     {
-                        int offset = buffer.GetBlockOffset(componentIndex, bx, by);
-                        for (int i = 0; i < 64; i++)
-                            dequantized[i] = source[offset + i] * quant.Coefficients[i];
-
-                        IdctTransform.TransformBlock(dequantized, pixels);
-                        WriteBlock(planes[componentIndex], width, height, pixels, bx * 8, by * 8);
+                        buffer.Dequantize(componentIndex, bx, by, quant.Coefficients, dequantized);
+                        IdctTransform.TransformReducedBlock(dequantized, BlockSize, pixels);
+                        WriteBlock(planes[componentIndex], width, height, pixels, bx * BlockSize, by * BlockSize, BlockSize);
                     }
                 }
+
+                // The samples of this component are built; its coefficients are the largest thing still held.
+                buffer.Release(componentIndex);
             }
 
             return new EntropyDecodeResult(
@@ -496,17 +501,18 @@ namespace DRIT.Drawing.Codecs.Jpeg
             int planeHeight,
             byte[] block,
             int dstX,
-            int dstY)
+            int dstY,
+            int n)
         {
-            for (int y = 0; y < 8; y++)
+            for (int y = 0; y < n; y++)
             {
                 int py = dstY + y;
                 if ((uint)py >= (uint)planeHeight)
                     continue;
 
-                int srcRow = y * 8;
+                int srcRow = y * n;
                 int dstRow = py * planeWidth;
-                for (int x = 0; x < 8; x++)
+                for (int x = 0; x < n; x++)
                 {
                     int px = dstX + x;
                     if ((uint)px >= (uint)planeWidth)

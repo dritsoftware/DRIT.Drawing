@@ -75,6 +75,12 @@ namespace DRIT.Drawing.Font.Ttf
         /// <summary>"SVG " — SVG glyph outlines. Null in non-SVG fonts.</summary>
         public TtfSvgTable? SvgTable { get; }
 
+        /// <summary>The layered colour glyphs (COLR version 0 and the CPAL palette), or null when the font has none.</summary>
+        internal TtfColorTable? ColorTable { get; }
+
+        /// <summary>"sbix" — bitmap glyphs of the Apple colour fonts, or null.</summary>
+        internal TtfSbixTable? SbixTable { get; }
+
         // ── Constructor ───────────────────────────────────────────────────────
 
         internal TtfTables(
@@ -96,7 +102,9 @@ namespace DRIT.Drawing.Font.Ttf
             TtfGvarTable?  gvarTable  = null,
             TtfAvarTable?  avarTable  = null,
             TtfCbdtTable?  cbdtTable  = null,
-            TtfSvgTable?   svgTable   = null)
+            TtfSvgTable?   svgTable   = null,
+            TtfColorTable? colorTable = null,
+            TtfSbixTable?  sbixTable  = null)
         {
             Head      = head;
             Hhea      = hhea;
@@ -117,6 +125,8 @@ namespace DRIT.Drawing.Font.Ttf
             AvarTable = avarTable;
             CbdtTable = cbdtTable;
             SvgTable  = svgTable;
+            ColorTable = colorTable;
+            SbixTable  = sbixTable;
         }
     }
 }

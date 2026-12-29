@@ -61,6 +61,8 @@ namespace DRIT.Drawing
         /// <inheritdoc/>
         public override float DpiY => _dpiY;
 
+        internal override bool PaintsPixels => false;
+
         // ── Primitive overrides: record instead of rasterize ──────────────────
 
         /// <inheritdoc/>
@@ -93,8 +95,33 @@ namespace DRIT.Drawing
                 ToRectangleF(layoutRect), format));
 
         /// <inheritdoc/>
+        protected override void DrawStringCore(string s, Text.Font font, Brush brush,
+                                                RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances)
+            => _scene.Add(new DrawStringCommand(s, font, brush,
+                ToRectangleF(layoutRect), format, ScaleAdvances(advances)));
+
+        // advances are distances along x in page units; the scene holds pixels
+        private float[] ScaleAdvances(IReadOnlyList<float> advances)
+        {
+            var scaled = new float[advances.Count];
+            for (int i = 0; i < scaled.Length; i++)
+                scaled[i] = ToPointF(new PointF(advances[i], 0)).X;
+            return scaled;
+        }
+
+        /// <inheritdoc/>
         protected override void ClearCore(Color color)
             => _scene.Add(new ClearCommand(color));
+
+        // ── Layers: recorded as commands; the bookkeeping (open layers, balanced Save and Restore) is the base class's ──
+
+        /// <inheritdoc/>
+        protected override void BeginLayerCore(Drawing2D.LayerOptions options)
+            => _scene.Add(new BeginLayerCommand(options));
+
+        /// <inheritdoc/>
+        protected override void EndLayerCore()
+            => _scene.Add(new EndLayerCommand());
 
         // ── State hooks: record state commands ─────────────────────────────────
 
@@ -109,7 +136,7 @@ namespace DRIT.Drawing
         protected override void OnClipChanged()
         {
             if (_suppressRecording) return;
-            _scene.Add(new SetClipCommand(Clip, CombineMode.Replace));
+            _scene.Add(new SetClipCommand(DeviceClip, CombineMode.Replace));
         }
 
         /// <inheritdoc/>

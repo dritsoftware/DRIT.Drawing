@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using DRIT.Drawing.Brushes;
 using DRIT.Drawing.Enums;
 using DRIT.Drawing.Font.Core;
+using DRIT.Drawing.Font.Glyphs;
 using DRIT.Drawing.Geometry;
 
 namespace DRIT.Drawing.Text
@@ -51,10 +52,12 @@ namespace DRIT.Drawing.Text
                 ? (float)(emPixels / metrics.UnitsPerEm)
                 : 1f;
 
-            double rawDesc  = metrics.Descender <= 0 ? -metrics.Descender : metrics.Descender;
-            float  ascender = (float)(metrics.Ascender * emScale);
-            float  descender = (float)(rawDesc * emScale);
-            float  lineGap   = (float)(metrics.LineGap * emScale);
+            // GDI+ puts the baseline of the first line one cell ascent (OS/2 usWinAscent, else the hhea ascender) below the top of the layout
+            // rectangle, and the lines one line spacing apart: the same for every font, but only for a font whose hhea ascender differs from its
+            // win ascent (Calibri, Cambria, Segoe UI) does it show
+            float  ascender = (float)(metrics.CellAscent * emScale);
+            float  descender = (float)(metrics.CellDescent * emScale);
+            float  lineGap   = (float)(Math.Max(0.0, metrics.LineSpacing - metrics.CellAscent - metrics.CellDescent) * emScale);
             float  lineHeight = ascender + descender + lineGap;
             if (lineHeight < 1f) lineHeight = emPixels * 1.2f;
 
@@ -148,7 +151,8 @@ namespace DRIT.Drawing.Text
             RectangleF        layoutRect,
             StringFormat?     sf,
             float             dpiX,
-            float             dpiY)
+            float             dpiY,
+            bool              gdiPlusBreaking = false)
         {
             if (runs == null || runs.Count == 0)
                 return new List<TextLine>();
@@ -164,10 +168,10 @@ namespace DRIT.Drawing.Text
                     ? (float)(emPixels / metrics.UnitsPerEm)
                     : 1f;
 
-                double rawDesc = metrics.Descender <= 0 ? -metrics.Descender : metrics.Descender;
-                float  ascent  = (float)(metrics.Ascender * emScale);
-                float  descent = (float)(rawDesc * emScale);
-                float  lineGap = (float)(metrics.LineGap * emScale);
+                // the cell of GDI+, see the single-run layout above
+                float  ascent  = (float)(metrics.CellAscent * emScale);
+                float  descent = (float)(metrics.CellDescent * emScale);
+                float  lineGap = (float)(Math.Max(0.0, metrics.LineSpacing - metrics.CellAscent - metrics.CellDescent) * emScale);
 
                 runData.Add(new RunMetrics
                 {
@@ -201,7 +205,9 @@ namespace DRIT.Drawing.Text
                 for (int ci = 0; ci < runText.Length; ci++)
                 {
                     char c = runText[ci];
-                    float adv = GetCharAdvance(c, 0f, rd.FontFace, rd.EmScale,
+                    float adv = gdiPlusBreaking
+                        ? GetBreakAdvanceAt(runText, ci, 0f, rd.FontFace, rd.EmScale, rd.FallbackWidth, firstTabOffset, tabStops, rd.EmPixels)
+                        : GetAdvanceAt(runText, ci, 0f, rd.FontFace, rd.EmScale,
                                                rd.FallbackWidth, firstTabOffset, tabStops, rd.EmPixels);
                     bool isBreak = c == '\r' || c == '\n';
                     flatChars.Add((ri, ci, c, adv, isBreak));
@@ -248,7 +254,7 @@ namespace DRIT.Drawing.Text
 
                 if (noWrap || maxW <= 0f)
                 {
-                    AddLineFromFlat(para, runs, runData, firstTabOffset, tabStops, lines);
+                    AddLineFromFlat(para, runs, runData, firstTabOffset, tabStops, lines, gdiPlusBreaking);
                     continue;
                 }
 
@@ -262,7 +268,7 @@ namespace DRIT.Drawing.Text
                     var lineChars = para.GetRange(start, end - start);
                     if (end < para.Count && para[end].Item3 == ' ')
                         end++;
-                    AddLineFromFlat(lineChars, runs, runData, firstTabOffset, tabStops, lines);
+                    AddLineFromFlat(lineChars, runs, runData, firstTabOffset, tabStops, lines, gdiPlusBreaking);
                     start = end;
                 }
 
@@ -488,16 +494,50 @@ namespace DRIT.Drawing.Text
             return para.Count;
         }
 
+        /// <summary>
+        /// The characters of a run in the order they are drawn from left to right: a right-to-left run is drawn back to front, with the combining marks
+        /// that follow a letter staying behind it, and surrogate pairs kept whole.
+        /// </summary>
+        internal static string VisualOrder(string text, bool rightToLeft)
+        {
+            if (!rightToLeft || text.Length < 2)
+                return text;
+
+            var clusters = new List<string>(text.Length);
+            int i = 0;
+            while (i < text.Length)
+            {
+                int start = i;
+                i += char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+                while (i < text.Length)
+                {
+                    var category = char.GetUnicodeCategory(text[i]);
+                    if (category != System.Globalization.UnicodeCategory.NonSpacingMark && category != System.Globalization.UnicodeCategory.EnclosingMark)
+                        break;
+                    i++;
+                }
+
+                clusters.Add(text.Substring(start, i - start));
+            }
+
+            var sb = new System.Text.StringBuilder(text.Length);
+            for (int k = clusters.Count - 1; k >= 0; k--)
+                sb.Append(clusters[k]);
+            return sb.ToString();
+        }
+
         private static void AddLineFromFlat(
             List<(int RunIdx, int CharIdx, char C, float Advance, bool IsBreak)> lineChars,
             List<ResolvedRun> runs,
             List<RunMetrics> runData,
             float firstTabOffset,
             float[] tabStops,
-            List<TextLine> lines)
+            List<TextLine> lines,
+            bool gdiPlusBreaking)
         {
             var line = new TextLine();
             float lineW = 0f;
+            float breakW = 0f;
 
             int i = 0;
             while (i < lineChars.Count)
@@ -516,17 +556,23 @@ namespace DRIT.Drawing.Text
                 var rd = runData[runIdx];
 
                 float segW = 0f;
-                foreach (char c in subText)
-                    segW += GetCharAdvance(c, 0f, rd.FontFace, rd.EmScale,
-                                           rd.FallbackWidth, firstTabOffset, tabStops, rd.EmPixels);
+                for (int k = 0; k < subText.Length; k++)
+                {
+                    segW += GetAdvanceAt(subText, k, 0f, rd.FontFace, rd.EmScale,
+                                         rd.FallbackWidth, firstTabOffset, tabStops, rd.EmPixels);
+                    breakW += gdiPlusBreaking
+                        ? GetBreakAdvanceAt(subText, k, 0f, rd.FontFace, rd.EmScale, rd.FallbackWidth, firstTabOffset, tabStops, rd.EmPixels)
+                        : GetAdvanceAt(subText, k, 0f, rd.FontFace, rd.EmScale, rd.FallbackWidth, firstTabOffset, tabStops, rd.EmPixels);
+                }
 
                 line.Runs.Add(new TextRun(
                     subText, runs[runIdx].Font, rd.Brush, rd.BidiLevel, rd.IsRTL,
-                    0f, 0f, segW));
+                    0f, 0f, segW) { SourceStart = runs[runIdx].SourceStart + charStart });
                 lineW += segW;
             }
 
             line.Width = lineW;
+            line.BreakWidth = breakW;
             lines.Add(line);
         }
 
@@ -535,15 +581,19 @@ namespace DRIT.Drawing.Text
             if (line.Runs.Count <= 1)
                 return;
 
+            // rule L2: from the highest level down to the lowest odd level
             int maxLevel = 0;
-            int minLevel = int.MaxValue;
+            int lowestOdd = int.MaxValue;
             foreach (var run in line.Runs)
             {
                 if (run.BidiLevel > maxLevel) maxLevel = run.BidiLevel;
-                if (run.BidiLevel < minLevel) minLevel = run.BidiLevel;
+                if ((run.BidiLevel & 1) == 1 && run.BidiLevel < lowestOdd) lowestOdd = run.BidiLevel;
             }
 
-            for (int level = maxLevel; level > minLevel; level--)
+            if (lowestOdd == int.MaxValue)
+                return;
+
+            for (int level = maxLevel; level >= lowestOdd; level--)
             {
                 int start = -1;
                 for (int i = 0; i < line.Runs.Count; i++)
@@ -593,6 +643,9 @@ namespace DRIT.Drawing.Text
             if (c == '\t')
                 return AdvanceToNextTabStop(currentX, firstTabOffset, tabStops, emPixels) - currentX;
 
+            if (IsZeroWidth(c))
+                return 0f;
+
             if (fontFace != null)
             {
                 var gid = fontFace.Encoding.DecodeToGid(c);
@@ -601,6 +654,132 @@ namespace DRIT.Drawing.Text
             }
 
             return fallbackWidth;
+        }
+
+        /// <summary>Characters that take no room and are not drawn: the zero-width space, joiners and the byte order mark.</summary>
+        internal static bool IsZeroWidth(char c) => c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF' || (c >= '\uFE00' && c <= '\uFE0F');
+
+        /// <summary>The tag characters (U+E0000 to U+E0FFF): invisible, they only spell out the region of a subdivision flag.</summary>
+        internal static bool IsTagCharacter(uint codePoint) => codePoint >= 0xE0000 && codePoint <= 0xE0FFF;
+
+        /// <summary>True for the low half of a surrogate pair: the character that is drawn and measured together with the high half before it.</summary>
+        internal static bool IsPairTail(string text, int index)
+            => index > 0 && char.IsLowSurrogate(text[index]) && char.IsHighSurrogate(text[index - 1]);
+
+        /// <summary>
+        /// True for a character that is drawn and measured together with the one before it: the low half of a surrogate pair, and the characters of an
+        /// emoji sequence (a flag, a skin tone, a family) after the first when <paramref name="font"/> has a glyph for the whole sequence.
+        /// </summary>
+        internal static bool IsClusterTail(string text, int index, IFont? font)
+        {
+            if (IsPairTail(text, index))
+                return true;
+            return text.Length > 1 && EmojiSequences.For(text, font)?.IsTail(index) == true;
+        }
+
+        /// <summary>The glyph to draw for the character at <paramref name="index"/>: the glyph of the emoji sequence that starts there, otherwise the glyph of the code point.</summary>
+        internal static GlyphId? GlyphAt(string text, int index, IFont font, uint codePoint)
+        {
+            if (text.Length > 1 && EmojiSequences.For(text, font) is EmojiSequences sequences && sequences.TryGetHead(index, out int glyph, out _))
+                return new GlyphUInt32Id((uint)glyph);
+            return font.Encoding.DecodeToGid(codePoint);
+        }
+
+        /// <summary>The glyphs of the emoji sequence that starts at <paramref name="index"/> when the font draws it with several (a family arranged by its positioning features); null otherwise.</summary>
+        internal static EmojiSequences.GlyphRun? RunAt(string text, int index, IFont? font)
+        {
+            if (font == null || text.Length < 2)
+                return null;
+            return EmojiSequences.For(text, font) is EmojiSequences sequences && sequences.TryGetRun(index, out EmojiSequences.GlyphRun run) ? run : null;
+        }
+
+        /// <summary>The code point that starts at <paramref name="index"/>: both halves of a surrogate pair, otherwise the character itself.</summary>
+        internal static uint CodePointAt(string text, int index)
+            => char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1])
+                ? (uint)char.ConvertToUtf32(text[index], text[index + 1])
+                : text[index];
+
+        /// <summary>
+        /// The advance of the character at <paramref name="index"/> of <paramref name="text"/>. A surrogate pair is one glyph: the high half takes the
+        /// advance of the code point and the low half takes none, so the length of the text and the character indices stay as they are.
+        /// </summary>
+        internal static float GetAdvanceAt(
+            string  text,
+            int     index,
+            float   currentX,
+            IFont?  fontFace,
+            float   emScale,
+            float   fallbackWidth,
+            float   firstTabOffset,
+            float[] tabStops,
+            float   emPixels)
+        {
+            if (IsClusterTail(text, index, fontFace))
+                return 0f;
+            uint cp = CodePointAt(text, index);
+            if (IsTagCharacter(cp))
+                return 0f;
+            if (cp > 0xFFFF || (fontFace != null && text.Length > 1 && EmojiSequences.For(text, fontFace)?.TryGetHead(index, out _, out _) == true))
+            {
+                if (RunAt(text, index, fontFace) is EmojiSequences.GlyphRun run)
+                    return run.Advance * emScale;
+                var gid = fontFace != null ? GlyphAt(text, index, fontFace, cp) : null;
+                return gid != null ? (float)(fontFace!.Metrics.GetGlyphWidth(gid) * emScale) : fallbackWidth;
+            }
+            return GetCharAdvance(text[index], currentX, fontFace, emScale, fallbackWidth, firstTabOffset, tabStops, emPixels);
+        }
+
+        /// <summary>The advance GDI+ breaks lines with (see <see cref="GetBreakAdvance"/>) for the character at <paramref name="index"/>, a surrogate pair counting once.</summary>
+        internal static float GetBreakAdvanceAt(
+            string  text,
+            int     index,
+            float   currentX,
+            IFont?  fontFace,
+            float   emScale,
+            float   fallbackWidth,
+            float   firstTabOffset,
+            float[] tabStops,
+            float   emPixels)
+        {
+            if (IsClusterTail(text, index, fontFace))
+                return 0f;
+            uint cp = CodePointAt(text, index);
+            if (IsTagCharacter(cp))
+                return 0f;
+            if (cp > 0xFFFF || (fontFace != null && text.Length > 1 && EmojiSequences.For(text, fontFace)?.TryGetHead(index, out _, out _) == true))
+            {
+                if (RunAt(text, index, fontFace) is EmojiSequences.GlyphRun run)
+                    return (float)(Math.Round(run.Advance * 1.03, MidpointRounding.AwayFromZero) * emScale);
+                var gid = fontFace != null ? GlyphAt(text, index, fontFace, cp) : null;
+                return gid != null
+                    ? (float)(Math.Round(fontFace!.Metrics.GetGlyphWidth(gid) * 1.03, MidpointRounding.AwayFromZero) * emScale)
+                    : fallbackWidth;
+            }
+            return GetBreakAdvance(text[index], currentX, fontFace, emScale, fallbackWidth, firstTabOffset, tabStops, emPixels);
+        }
+
+        /// <summary>
+        /// The advance GDI+ uses to decide where a line ends with the default format: the design advance grown by 3 % and rounded to a font
+        /// unit. The glyphs are drawn at the design advances, so a line can end a little before the right edge.
+        /// </summary>
+        internal static float GetBreakAdvance(
+            char    c,
+            float   currentX,
+            IFont?  fontFace,
+            float   emScale,
+            float   fallbackWidth,
+            float   firstTabOffset,
+            float[] tabStops,
+            float   emPixels)
+        {
+            if (c != '\t' && !IsZeroWidth(c) && fontFace != null)
+            {
+                var gid = fontFace.Encoding.DecodeToGid(c);
+                if (gid != null)
+                    return (float)(Math.Round(fontFace.Metrics.GetGlyphWidth(gid) * 1.03, MidpointRounding.AwayFromZero) * emScale);
+            }
+
+            return GetCharAdvance(c, currentX, fontFace, emScale, fallbackWidth, firstTabOffset, tabStops, emPixels);
         }
 
         // ── Font-size conversion ─────────────────────────────────────────────
@@ -693,8 +872,8 @@ namespace DRIT.Drawing.Text
             for (int i = startIdx; i < text.Length; i++)
             {
                 char c = text[i];
-                float adv = GetCharAdvance(c, x, fontFace, emScale, fallbackWidth,
-                                           firstTabOffset, tabStops, emPixels);
+                float adv = GetAdvanceAt(text, i, x, fontFace, emScale, fallbackWidth,
+                                         firstTabOffset, tabStops, emPixels);
                 x += adv;
 
                 if (c == ' ') lastSpace = i;
@@ -716,9 +895,9 @@ namespace DRIT.Drawing.Text
             float   emPixels)
         {
             float x = 0f;
-            foreach (char c in text)
-                x += GetCharAdvance(c, x, fontFace, emScale, fallbackWidth,
-                                    firstTabOffset, tabStops, emPixels);
+            for (int i = 0; i < text.Length; i++)
+                x += GetAdvanceAt(text, i, x, fontFace, emScale, fallbackWidth,
+                                  firstTabOffset, tabStops, emPixels);
             return x;
         }
 

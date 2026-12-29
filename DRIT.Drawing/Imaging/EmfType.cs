@@ -8,16 +8,16 @@ namespace DRIT.Drawing.Imaging
         /// <summary>
         /// Enhanced Metafile only (no EMF+).
         /// </summary>
-        EmfOnly,
+        EmfOnly = 3,
 
         /// <summary>
         /// EMF+ only (no original EMF records).
         /// </summary>
-        EmfPlusOnly,
+        EmfPlusOnly = 4,
 
         /// <summary>
         /// Both EMF and EMF+ records.
         /// </summary>
-        EmfPlusDual,
+        EmfPlusDual = 5,
     }
 }

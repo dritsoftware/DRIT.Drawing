@@ -33,7 +33,7 @@ namespace DRIT.Drawing.Rendering
                 case InterpolationMode.HighQualityBicubic:
                     return SampleBilinear(bmp, u, v);
                 default:
-                    return SampleNearest(bmp, u, v);
+                    return brush.ExactTexels ? SampleNearest(bmp, (float)Math.Floor(u), (float)Math.Floor(v)) : SampleNearest(bmp, u, v);
             }
         }
 

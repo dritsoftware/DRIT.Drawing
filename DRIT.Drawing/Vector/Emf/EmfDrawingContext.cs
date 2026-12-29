@@ -41,7 +41,7 @@ namespace DRIT.Drawing.Vector.Emf
         private DMatrix _transform = new DMatrix();
         private DRegion _clip = new DRegion();
         private SmoothingMode _smoothingMode = SmoothingMode.None;
-        private InterpolationMode _interpolationMode = InterpolationMode.NearestNeighbor;
+        private InterpolationMode _interpolationMode = InterpolationMode.Bilinear;
         private CompositingMode _compositingMode = CompositingMode.SourceOver;
         private CompositingQuality _compositingQuality = CompositingQuality.Default;
         private PixelOffsetMode _pixelOffsetMode = PixelOffsetMode.Default;
@@ -204,19 +204,92 @@ namespace DRIT.Drawing.Vector.Emf
 public void SetClip(DRegion region, CombineMode mode = CombineMode.Replace)
         {
             _clip = region.Clone();
-            if (_mapper.SetClipRegion(region, mode))
+            if (TrySetClipOperands(region, mode))
                 return;
 
-            using var path = region.GetSinglePath();
-            if (path != null)
+            // the region is in device space, and EMF+ takes a clip in the world of the moment: under a world transform it is written with the identity and the transform comes back after it
+            var world = _transform;
+            bool moved = _mapper.EmitsEmfPlus && world != null && !world.IsIdentity;
+            if (moved)
+                _mapper.SetTransform(new DMatrix());
+            try
             {
-                _mapper.SetClipPath(path, mode);
-                return;
+                if (_mapper.SetClipRegion(region, mode))
+                    return;
+
+                using var path = region.GetSinglePath();
+                if (path != null)
+                {
+                    _mapper.SetClipPath(path, mode);
+                    return;
+                }
+
+                var rect = region.GetBounds();
+                if (rect.Width > 0 && rect.Height > 0 && !float.IsInfinity(rect.Width) && !float.IsInfinity(rect.Height))
+                    _mapper.SetClipRect(rect, mode);
+            }
+            finally
+            {
+                if (moved)
+                    _mapper.SetTransform(world!);
+            }
+        }
+
+        // A clip that is a path, a rectangle or an intersection of those (what clipping inside a clip makes) is written as one clip record for each: the first replaces the clip, the
+        // others intersect with it. The clip of the drawing library is in device space, so the world transform is the identity while the clip is written (a path in a metafile is
+        // transformed by the world transform of the moment). False for a region that is anything else.
+        private bool TrySetClipOperands(DRegion region, CombineMode mode)
+        {
+            if (_mapper.EmitsEmfPlus || (mode != CombineMode.Replace && mode != CombineMode.Intersect))
+                return false;
+
+            var operands = new List<DRIT.Drawing.Drawing2D.RegionNode>();
+            DRIT.Drawing.Vector.Svg.SvgClipTree.Flatten(DRIT.Drawing.Vector.Svg.SvgClipTree.Simplify(region.Root), operands);
+            foreach (var operand in operands)
+            {
+                if (!(operand is DRIT.Drawing.Drawing2D.LeafRectNode || operand is DRIT.Drawing.Drawing2D.LeafPathNode || operand is DRIT.Drawing.Drawing2D.EmptyRegionNode))
+                    return false;
             }
 
-            var rect = region.GetBounds();
-            if (rect.Width > 0 && rect.Height > 0 && !float.IsInfinity(rect.Width) && !float.IsInfinity(rect.Height))
-                _mapper.SetClipRect(rect, mode);
+            if (operands.Count == 0)
+            {
+                if (mode == CombineMode.Replace)
+                    _mapper.ResetClip();
+                return true;
+            }
+
+            var world = _transform;
+            bool moved = world != null && !world.IsIdentity;
+            if (moved)
+                _mapper.SetTransform(new DMatrix());
+            try
+            {
+                var current = mode;
+                foreach (var operand in operands)
+                {
+                    switch (operand)
+                    {
+                        case DRIT.Drawing.Drawing2D.LeafRectNode rect:
+                            _mapper.SetClipRect(rect.Rect, current);
+                            break;
+                        case DRIT.Drawing.Drawing2D.LeafPathNode path:
+                            _mapper.SetClipPath(path.Path, current);
+                            break;
+                        default:
+                            _mapper.SetClipRect(new RectangleF(0f, 0f, 0f, 0f), current); // nothing is inside an empty clip
+                            break;
+                    }
+
+                    current = CombineMode.Intersect;
+                }
+            }
+            finally
+            {
+                if (moved)
+                    _mapper.SetTransform(world!);
+            }
+
+            return true;
         }
 
         public void IntersectClip(RectangleF rect)
@@ -357,7 +430,13 @@ public void SetClip(DRegion region, CombineMode mode = CombineMode.Replace)
                 _mapper.EmitEmfPlusDrawPath(pen, path);
                 var expanded = StrokeExpander.Expand(path, pen);
                 _mapper.BeginLogicalPath();
-                if (!_mapper.FillPolygons16(expanded, pen.Brush))
+                // the outline of a stroke overlaps itself (a cap over the body, the two sides of a join): filled with the alternate rule the overlaps would be holes
+                _mapper.SetPolyFillMode(FillMode.Winding);
+                if (_mapper.FillPolygons16(expanded, pen.Brush))
+                {
+                    _mapper.SetPolyFillMode(FillMode.Alternate);
+                }
+                else
                 {
                     _mapper.SelectBrush(pen.Brush, GetPathBounds(expanded));
                     _mapper.SetPolyFillMode(FillMode.Winding);
@@ -443,24 +522,71 @@ public void SetClip(DRegion region, CombineMode mode = CombineMode.Replace)
             _mapper.EndLogicalPath();
         }
 
+        // An EMF+ record draws the image (a player that knows EMF+, GDI+, plays only that one); the classic record after it is for GDI, which has no EMF+. It is an alpha blend when the
+        // image has alpha (a copy would put the transparent pixels' colour on the page), and it is not announced with GetDC: that tells GDI+ to play the classic record as well, over the image.
+        private void DrawBitmap(Bitmap bitmap, RectangleF destRect, RectangleF srcRect, GraphicsUnit srcUnit)
+        {
+            if (_mapper.EmitsEmfPlus)
+            {
+                // the output that is made to read like that of Excel: the classic copy follows the EMF+ record and is announced to GDI+
+                _mapper.EmitEmfPlusDrawImage(bitmap, destRect, srcRect, srcUnit, null);
+                _mapper.EmitEmfPlusGetDc();
+                _mapper.StretchDIBits(destRect, bitmap);
+                return;
+            }
+
+            if (HasAlpha(bitmap))
+            {
+                _mapper.AlphaBlend(destRect, bitmap);
+            }
+            else
+            {
+                _mapper.StretchDIBits(destRect, bitmap);
+            }
+        }
+
+        private static bool HasAlpha(Bitmap bitmap)
+        {
+            if (bitmap.PixelFormat != PixelFormat.Format32bppArgb && bitmap.PixelFormat != PixelFormat.Format32bppPArgb)
+            {
+                return false;
+            }
+
+            for (int y = 0; y < bitmap.Height; y++)
+            {
+                for (int x = 0; x < bitmap.Width; x++)
+                {
+                    if (bitmap.GetPixel(x, y).A != 255)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>An image whose alpha must survive (a rasterized layer): the EMF+ record, and for GDI consumers an alpha blend rather than a copy.</summary>
+        internal void DrawImageWithAlpha(Bitmap bitmap, RectangleF destRect)
+        {
+            _mapper.EmitEmfPlusDrawImage(bitmap, destRect, new RectangleF(0f, 0f, bitmap.Width, bitmap.Height), GraphicsUnit.Pixel, null);
+            _mapper.AlphaBlend(destRect, bitmap);
+        }
+
         public void DrawImage(Image image, RectangleF destRect, RectangleF srcRect,
                                GraphicsUnit srcUnit, ImageAttributes? attr)
         {
             if (image == null) return;
             if (image is Bitmap bmp && attr == null)
             {
-                _mapper.EmitEmfPlusDrawImage(bmp, destRect, srcRect, srcUnit, null);
-                _mapper.EmitEmfPlusGetDc();
-                _mapper.StretchDIBits(destRect, bmp);
+                DrawBitmap(bmp, destRect, srcRect, srcUnit);
                 return;
             }
 
             using var rasterized = PrepareBitmap(image, attr);
             if (rasterized != null)
             {
-                _mapper.EmitEmfPlusDrawImage(rasterized, destRect, srcRect, srcUnit, null);
-                _mapper.EmitEmfPlusGetDc();
-                _mapper.StretchDIBits(destRect, rasterized);
+                DrawBitmap(rasterized, destRect, srcRect, srcUnit);
             }
         }
 
@@ -511,6 +637,13 @@ public void SetClip(DRegion region, CombineMode mode = CombineMode.Replace)
             return adjusted;
         }
 
+        // A classic or EMF+ metafile has no group opacity and no mask: wrap this context in a LayerRasterizer, which rasterizes a layer and gives this context an image.
+        public void BeginLayer(LayerOptions options)
+            => throw new NotSupportedException("EmfDrawingContext cannot write layers by itself: use it through a LayerRasterizer.");
+
+        public void EndLayer()
+            => throw new NotSupportedException("EmfDrawingContext cannot write layers by itself: use it through a LayerRasterizer.");
+
         public void DrawString(string s, DRITFont font, Brush brush,
                                 RectangleF layoutRect, StringFormat? format)
         {
@@ -540,6 +673,32 @@ public void SetClip(DRegion region, CombineMode mode = CombineMode.Replace)
                     EmitTextRun(line, run, color, lineTop);
                 }
             }
+        }
+
+        // The characters of the string have the advances that are given (the dx array of the record) from the left and top of the rectangle: one text record, whatever the font would have done.
+        public void DrawString(string s, DRITFont font, Brush brush, RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances)
+        {
+            if (string.IsNullOrEmpty(s) || font == null || brush == null || advances == null || advances.Count != s.Length) return;
+
+            _mapper.EmitEmfPlusDrawString(s, font, brush, layoutRect, format);
+            var color = brush is SolidBrush solidBrush ? solidBrush.Color : Color.Black;
+            float emPixels = TextLayoutEngine.FontSizeToPixels(font.Size, font.Unit, _dpiY);
+            var family = font.FontFamily;
+            var style = font.Style;
+            float lineHeight = (family.GetCellAscent(style) + family.GetCellDescent(style)) * emPixels / Math.Max(1, family.GetEmHeight(style));
+
+            // positions are summed first and rounded after, so that the whole numbers of the record do not drift from the positions that were asked for
+            var dx = new int[s.Length];
+            double position = 0, rounded = 0;
+            for (int i = 0; i < dx.Length; i++)
+            {
+                position += advances[i];
+                double next = Math.Round(position);
+                dx[i] = (int)Math.Max(0, next - rounded);
+                rounded += dx[i];
+            }
+
+            _mapper.ExtTextOutW(s, font, color, new RectangleF(layoutRect.X, layoutRect.Y, (float)position, lineHeight), dx);
         }
 
         private void EmitTextRun(TextLine line, TextRun run, Color color, float lineTop)
@@ -719,14 +878,17 @@ public void SetClip(DRegion region, CombineMode mode = CombineMode.Replace)
                     nDescription = 0,
                     offDescription = 0,
                     nPalEntries = 0,
+                    // A reader gives the picture the size frame x device / millimeters, so the reference device has the resolution of the canvas to the precision of its two numbers: the
+                    // millimeters are counted in tenths (in whole millimeters a 28.95 x 31.67 mm picture would be 29 x 32 and come out 1 % taller than it is), the device follows from them.
                     Device = new Metafile.Wmf.Objects.SizeL
                     {
-                        cx = (uint)_width, cy = (uint)_height,
+                        cx = (uint)Math.Max(1, Math.Round(Math.Max(1, Math.Round(_width * 254.0 / _dpiX)) * _dpiX / 25.4)),
+                        cy = (uint)Math.Max(1, Math.Round(Math.Max(1, Math.Round(_height * 254.0 / _dpiY)) * _dpiY / 25.4)),
                     },
                     Millimeters = new Metafile.Wmf.Objects.SizeL
                     {
-                        cx = (uint)Math.Max(1, Math.Round(_width * 25.4 / _dpiX)),
-                        cy = (uint)Math.Max(1, Math.Round(_height * 25.4 / _dpiY)),
+                        cx = (uint)Math.Max(1, Math.Round(_width * 254.0 / _dpiX)),
+                        cy = (uint)Math.Max(1, Math.Round(_height * 254.0 / _dpiY)),
                     },
                 },
             };

@@ -22,16 +22,7 @@ namespace DRIT.Drawing.Rendering
             t = ApplyBlend(brush.Blend, t);
 
             ColorBlend cb = brush.InterpolationColors;
-            Color color = SampleColorBlend(cb, t);
-
-            if (!brush.GammaCorrection)
-                return color;
-
-            return Color.FromArgb(
-                color.A,
-                GammaEncode(color.R),
-                GammaEncode(color.G),
-                GammaEncode(color.B));
+            return SampleColorBlend(cb, t, brush.GammaCorrection);
         }
 
         public static Color SamplePath(PathGradientBrush brush, float x, float y)
@@ -44,8 +35,32 @@ namespace DRIT.Drawing.Rendering
             float ry = Math.Max(1e-6f, rect.Height * 0.5f);
             float nx = (p.X - center.X) / rx;
             float ny = (p.Y - center.Y) / ry;
-            float t = (float)Math.Sqrt(nx * nx + ny * ny);
-            t = Math.Max(0f, Math.Min(1f, t));
+            float t;
+            PointF focus = brush.FocusScales;
+            float fx = focus.X, fy = focus.Y;
+            if ((fx != 0f || fy != 0f) && fx * fx + fy * fy < 0.998f)
+            {
+                // the focus is inside the ellipse: the colour at a point is its distance from the focus in units of the distance from the focus to the edge along the same ray
+                float dx = nx - fx, dy = ny - fy;
+                float a = dx * dx + dy * dy;
+                if (a < 1e-12f)
+                {
+                    t = 0f;
+                }
+                else
+                {
+                    float b = 2f * (fx * dx + fy * dy);
+                    float c = fx * fx + fy * fy - 1f;
+                    float s = (-b + (float)Math.Sqrt(Math.Max(0f, b * b - 4f * a * c))) / (2f * a);
+                    t = s > 1e-9f ? 1f / s : 0f;
+                }
+            }
+            else
+            {
+                t = (float)Math.Sqrt(nx * nx + ny * ny);
+            }
+
+            t = brush.WrapMode == WrapMode.Clamp ? Math.Max(0f, Math.Min(1f, t)) : ApplyWrap(t, brush.WrapMode);
             t = ApplyBlend(brush.Blend, t);
 
             if (brush.InterpolationColors != null && brush.InterpolationColors.Colors.Length > 0)
@@ -55,7 +70,58 @@ namespace DRIT.Drawing.Rendering
             return Lerp(brush.CenterColor, edge, t);
         }
 
-        internal static Color SampleColorBlend(ColorBlend blend, float t)
+        public static Color SampleRadial(RadialGradientBrush brush, float x, float y)
+        {
+            float[] m = brush.Transform.Elements;
+            double det = (double)m[0] * m[3] - (double)m[1] * m[2];
+            double px = x, py = y;
+            if (Math.Abs(det) > 1e-12)
+            {
+                // the inverse of the brush transform, applied to the point
+                double dx = px - m[4], dy = py - m[5];
+                px = (m[3] * dx - m[2] * dy) / det;
+                py = (m[0] * dy - m[1] * dx) / det;
+            }
+
+            PointF c = brush.Center, o = brush.GradientOrigin;
+            double rx = brush.RadiusX, ry = brush.RadiusY;
+            double nx = (px - c.X) / rx, ny = (py - c.Y) / ry;
+            double fx = (o.X - c.X) / rx, fy = (o.Y - c.Y) / ry;
+
+            // t = how far the point is from the origin in units of the distance from the origin to the far edge along the same ray. An origin outside the
+            // ellipse works the same way (as in WPF): the points whose ray from the origin misses the ellipse keep the last color.
+            double ddx = nx - fx, ddy = ny - fy;
+            double a = ddx * ddx + ddy * ddy;
+            double t;
+            if (a < 1e-18)
+            {
+                t = 0.0;
+            }
+            else
+            {
+                double b = 2.0 * (fx * ddx + fy * ddy);
+                double cc = fx * fx + fy * fy - 1.0;
+                double disc = b * b - 4.0 * a * cc;
+                if (disc < 0.0)
+                {
+                    t = 1.0;
+                }
+                else
+                {
+                    double s = (-b + Math.Sqrt(disc)) / (2.0 * a);
+                    t = s > 1e-12 ? 1.0 / s : 1.0;
+                }
+            }
+
+            float tf = ApplyWrap((float)t, brush.WrapMode);
+            return SampleColorBlend(brush.InterpolationColors, tf);
+        }
+
+        /// <summary>
+        /// The colour of a blend at <paramref name="t"/>. With <paramref name="gamma"/> the colours between two stops are mixed in linear light (decoded with
+        /// a gamma of 2.2, mixed, encoded again), which is what GDI+ does for a brush whose gamma correction is on.
+        /// </summary>
+        internal static Color SampleColorBlend(ColorBlend blend, float t, bool gamma = false)
         {
             if (blend.Colors == null || blend.Positions == null || blend.Colors.Length == 0 || blend.Positions.Length == 0)
                 return Color.Black;
@@ -78,7 +144,7 @@ namespace DRIT.Drawing.Rendering
                 if (t > p1) continue;
 
                 float u = Math.Abs(p1 - p0) < 1e-6f ? 0f : (t - p0) / (p1 - p0);
-                return Lerp(blend.Colors[i - 1], blend.Colors[i], u);
+                return gamma ? LerpLinear(blend.Colors[i - 1], blend.Colors[i], u) : Lerp(blend.Colors[i - 1], blend.Colors[i], u);
             }
 
             return blend.Colors[n - 1];
@@ -172,11 +238,23 @@ namespace DRIT.Drawing.Rendering
             return Color.FromArgb(aa, rr, gg, bb);
         }
 
-        private static byte GammaEncode(int v)
+        // the colour channels are mixed as light, not as stored numbers; the alpha is a coverage and is mixed as it is
+        private static Color LerpLinear(Color a, Color b, float t)
         {
-            float lin = Math.Max(0f, Math.Min(255f, v)) / 255f;
-            float g = (float)Math.Pow(lin, 1.0 / 2.2);
-            return (byte)Math.Round(g * 255f);
+            t = Math.Max(0f, Math.Min(1f, t));
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * t),
+                MixLinear(a.R, b.R, t),
+                MixLinear(a.G, b.G, t),
+                MixLinear(a.B, b.B, t));
+        }
+
+        private static int MixLinear(int from, int to, float t)
+        {
+            double x = Math.Pow(from / 255.0, 2.2);
+            double y = Math.Pow(to / 255.0, 2.2);
+            double mixed = Math.Pow(x + (y - x) * t, 1.0 / 2.2);
+            return (int)Math.Max(0, Math.Min(255, Math.Round(mixed * 255.0)));
         }
     }
 }

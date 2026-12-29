@@ -15,9 +15,19 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.ObjectRecordTypes
         /// </summary>
         public ushort Palette;
 
+        public META_SELECTPALETTE()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_SELECTPALETTE;
+        }
+
         public override void Read(BinaryReader reader)
         {
             this.Palette = reader.ReadUInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(Palette);
         }
     }
 }

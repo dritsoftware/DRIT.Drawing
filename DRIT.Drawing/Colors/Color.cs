@@ -23,6 +23,10 @@ namespace DRIT.Drawing.Colors
             _state      = 1;
         }
 
+        /// <summary>The colour of four bytes that are known to be channel values, without the range checks of <see cref="FromArgb(int, int, int, int)"/> (for the pixel loops).</summary>
+        internal static Color FromBytes(byte alpha, byte red, byte green, byte blue)
+            => new Color(((uint)alpha << 24) | ((uint)red << 16) | ((uint)green << 8) | blue);
+
         private Color(KnownColor kc)
         {
             _argb       = KnownColorTable.ArgbFromKnownColor(kc);
@@ -82,7 +86,8 @@ namespace DRIT.Drawing.Colors
         public bool IsSystemColor  => _state == 2 && KnownColorTable.IsSystemColor((KnownColor)_knownColor);
 
         /// <summary>
-        /// Gets the name of this <see cref="Color"/>.
+        /// Gets the name of this <see cref="Color"/>: the <see cref="KnownColor"/> name, or the ARGB value in hexadecimal
+        /// without leading zeros (<c>ffff0000</c>, <c>a010203</c>, and <c>0</c> for <see cref="Empty"/>) as System.Drawing writes it.
         /// </summary>
         public string Name
         {
@@ -90,7 +95,7 @@ namespace DRIT.Drawing.Colors
             {
                 if (_state == 2) return ((KnownColor)_knownColor).ToString();
                 if (_state == 0) return "0";
-                return _argb.ToString("x8");
+                return _argb.ToString("x");
             }
         }
 
@@ -273,7 +278,12 @@ namespace DRIT.Drawing.Colors
         /// Converts this <see cref="Color"/> to its string representation.
         /// </summary>
         /// <returns>A string representation of the color.</returns>
-        public override string ToString() => $"Color [A={A}, R={R}, G={G}, B={B}]";
+        public override string ToString()
+        {
+            if (_state == 2) return "Color [" + Name + "]";
+            if (_state == 0) return "Color [Empty]";
+            return $"Color [A={A}, R={R}, G={G}, B={B}]";
+        }
 
         // ── Named color static properties ────────────────────────────────────────
 
@@ -846,6 +856,11 @@ namespace DRIT.Drawing.Colors
         /// Gets a <see cref="Color"/> representing Purple.
         /// </summary>
         public static Color Purple               => FromKnownColor(KnownColor.Purple);
+
+        /// <summary>
+        /// Gets a <see cref="Color"/> representing RebeccaPurple.
+        /// </summary>
+        public static Color RebeccaPurple        => FromKnownColor(KnownColor.RebeccaPurple);
 
         /// <summary>
         /// Gets a <see cref="Color"/> representing Red.

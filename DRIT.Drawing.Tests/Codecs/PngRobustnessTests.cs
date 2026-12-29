@@ -66,15 +66,24 @@ public sealed class PngRobustnessTests
     }
 
     [TestMethod]
-    public void Png_DamagedImageDataCrc_IsAlwaysRejected()
+    public void Png_DamagedImageDataCrc_IsRejectedWhenStrict_AndReadAsFarAsItInflatesOtherwise()
     {
         byte[] png = SmallPng();
         int idat = IndexOf(png, "IDAT");
         png[idat + 4 + 2] ^= 0x01;   // flip a payload bit; the stored CRC no longer matches
 
-        Assert.ThrowsException<InvalidDataException>(() => Decode(png));
-        using var strict = new StrictConformanceScope();
-        Assert.ThrowsException<InvalidDataException>(() => Decode(png));
+        using (var stream = new MemoryStream(png))
+            Assert.ThrowsException<InvalidDataException>(() => new Bitmap(stream, new ImageLoadOptions { Strict = true }));
+
+        using (Bitmap damaged = Decode(png))
+            Assert.IsTrue(damaged.DecodeWarnings.Count > 0);
+
+        // damage near the end keeps what comes before it and says so
+        byte[] later = SmallPng();
+        int end = IndexOf(later, "IEND");
+        later[end - 9] ^= 0x01;     // inside the last bytes of the IDAT payload
+        using Bitmap partial = Decode(later);
+        Assert.IsTrue(partial.DecodeWarnings.Count > 0);
     }
 
     [TestMethod]
@@ -91,18 +100,29 @@ public sealed class PngRobustnessTests
     // ── Safety: nothing is allocated on the strength of an untrusted size ────
 
     [TestMethod]
-    public void Png_TruncatedStream_ThrowsInvalidData()
+    public void Png_TruncatedStream_ThrowsInvalidDataWhenStrict_AndGivesTheRowsThatArrivedOtherwise()
     {
         byte[] png = SmallPng();
-        // From the 8-byte signature on, the stream is recognised as PNG and must fail as malformed data.
+        // From the 8-byte signature on, the stream is recognised as PNG; a strict load fails as malformed data at every length.
         for (int length = 8; length < png.Length; length += 7)
         {
             byte[] truncated = new byte[length];
             Buffer.BlockCopy(png, 0, truncated, 0, length);
-            Exception? failure = null;
-            try { using Bitmap _ = Decode(truncated); }
-            catch (Exception ex) { failure = ex; }
-            Assert.IsInstanceOfType(failure, typeof(InvalidDataException), $"truncated to {length} bytes");
+            Assert.ThrowsException<InvalidDataException>(() =>
+            {
+                using var stream = new MemoryStream(truncated);
+                using Bitmap _ = new Bitmap(stream, new ImageLoadOptions { Strict = true });
+            }, $"strict, truncated to {length} bytes");
+
+            // by default: either no image data at all (an error) or a picture that says it is incomplete
+            try
+            {
+                using Bitmap partial = Decode(truncated);
+                Assert.IsTrue(partial.DecodeWarnings.Count > 0, $"truncated to {length} bytes");
+            }
+            catch (InvalidDataException)
+            {
+            }
         }
     }
 
@@ -129,7 +149,11 @@ public sealed class PngRobustnessTests
         byte[] png = Concat(PngSignature, PngIhdr(1, 1, 8, 0), PngChunk("IDAT", bomb), PngChunk("IEND", Array.Empty<byte>()));
 
         long before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.ThrowsException<InvalidDataException>(() => Decode(png));
+        using (var stream = new MemoryStream(png))
+            Assert.ThrowsException<InvalidDataException>(() => new Bitmap(stream, new ImageLoadOptions { Strict = true }));
+        // by default the surplus is ignored, as libpng does, and says so
+        using (Bitmap bitmap = Decode(png))
+            Assert.IsTrue(bitmap.DecodeWarnings.Count > 0);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.IsTrue(allocated < 8 * 1024 * 1024, $"inflating allocated {allocated} bytes");
     }
@@ -142,10 +166,32 @@ public sealed class PngRobustnessTests
     }
 
     [TestMethod]
-    public void Png_ScanlineDataShorterThanDeclared_ThrowsInvalidData()
+    public void Png_InvalidScanlineFilterTypeInALaterRow_KeepsTheRowsBeforeIt()
+    {
+        byte[] png = Png(2, 3, 8, 0, new byte[] { 0, 10, 20, 7, 30, 40, 0, 50, 60 });
+        using Bitmap bitmap = Decode(png);
+        Assert.AreEqual(10, bitmap.GetPixel(0, 0).R);
+        Assert.AreEqual(20, bitmap.GetPixel(1, 0).R);
+        Assert.AreEqual(0, bitmap.GetPixel(0, 1).A, "the rows from the damaged one on are transparent");
+        Assert.AreEqual(0, bitmap.GetPixel(0, 2).A);
+        Assert.AreEqual(1, bitmap.DecodeWarnings.Count);
+        StringAssert.Contains(bitmap.DecodeWarnings[0], "1 of 3 rows");
+    }
+
+    [TestMethod]
+    public void Png_ScanlineDataShorterThanDeclared_KeepsTheCompleteRows()
     {
         byte[] png = Png(2, 3, 8, 0, new byte[] { 0, 10, 20 });
-        Assert.ThrowsException<InvalidDataException>(() => Decode(png));
+        using Bitmap bitmap = Decode(png);
+        Assert.AreEqual(20, bitmap.GetPixel(1, 0).R);
+        Assert.AreEqual(0, bitmap.GetPixel(0, 1).A);
+        Assert.IsTrue(bitmap.DecodeWarnings.Count > 0);
+        using (var stream = new MemoryStream(png))
+            Assert.ThrowsException<InvalidDataException>(() => new Bitmap(stream, new ImageLoadOptions { Strict = true }));
+
+        // not even one row: nothing to show
+        byte[] none = Png(2, 3, 8, 0, new byte[] { 0, 10 });
+        Assert.ThrowsException<InvalidDataException>(() => Decode(none));
     }
 
     [TestMethod]

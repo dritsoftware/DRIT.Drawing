@@ -22,6 +22,9 @@ namespace DRIT.Drawing.Imaging
         /// </summary>
         public int  Type          { get; set; }
 
+        /// <summary>Gets the data type of the parameter's values.</summary>
+        public EncoderParameterValueType ValueType => (EncoderParameterValueType)Type;
+
         // Internal storage for common value types
         internal long   _valueLong;
         internal byte[] _valueBytes = Array.Empty<byte>();

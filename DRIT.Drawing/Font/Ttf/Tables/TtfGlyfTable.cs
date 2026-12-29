@@ -240,9 +240,10 @@ namespace DRIT.Drawing.Font.Ttf.Tables
 
                 if ((flags & CompWeHaveATwoByTwo) != 0)
                 {
+                    // the file has xscale, scale01, scale10, yscale; x' = xscale*x + scale10*y and y' = scale01*x + yscale*y
                     a = (float)reader.ReadF2Dot14();
-                    b = (float)reader.ReadF2Dot14();
                     c = (float)reader.ReadF2Dot14();
+                    b = (float)reader.ReadF2Dot14();
                     d = (float)reader.ReadF2Dot14();
                 }
                 else if ((flags & CompWeHaveAnXAndYScale) != 0)

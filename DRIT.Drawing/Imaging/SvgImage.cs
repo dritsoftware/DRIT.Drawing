@@ -71,6 +71,12 @@ namespace DRIT.Drawing.Imaging
             _scene = LoadScene(stream);
         }
 
+        /// <summary>An image over a scene that was read, which the image owns from now on.</summary>
+        internal SvgImage(VectorScene scene)
+        {
+            _scene = scene ?? throw new ArgumentNullException(nameof(scene));
+        }
+
         /// <summary>
         /// Gets the underlying <see cref="VectorScene"/>.
         /// </summary>
@@ -94,6 +100,20 @@ namespace DRIT.Drawing.Imaging
         /// the classic EMF fallback records.
         /// </summary>
         public bool UseClassicEmfOutput { get; set; }
+
+        /// <summary>
+        /// The resolution, in pixels per inch (the 96 dpi page of the image is 1:1), at which a layer is rasterized (and, for a WMF, what cannot be written as vector: translucency, gradients, text) when the image is saved as EMF or WMF: a classic or EMF+
+        /// metafile has no group opacity and no mask, so a layer that changes something (<see cref="DRIT.Drawing.Drawing2D.LayerOptions"/> with an opacity below 1 or a
+        /// mask) is drawn into a bitmap and written as one image, while a layer that changes nothing stays vector. The default is 150; a layer that would need more than
+        /// 64 million pixels is rasterized at a lower resolution. Not used for SVG, which keeps layers as groups and masks.
+        /// </summary>
+        public float LayerRasterizeDpi { get; set; } = 150f;
+
+        /// <summary>
+        /// After the image has been saved as WMF: how many parts of it were written as bitmaps because a WMF cannot hold them (translucent colours, gradient and pattern brushes, images with
+        /// alpha or under a rotation, text, layers). Each is drawn over the page as it is so far, so the result is right; what is a bitmap is not vector.
+        /// </summary>
+        public int WmfRasterizedParts { get; private set; }
 
         /// <inheritdoc/>
         public override int Width => _scene.Width;
@@ -152,6 +172,7 @@ namespace DRIT.Drawing.Imaging
             bitmap._dpiX = _scene.DpiX;
             bitmap._dpiY = _scene.DpiY;
             using var g = Graphics.FromImage(bitmap);
+            g.AntiAliasAtCorners = true;
 
             // If scaled, apply a scale transform
             if (width != _scene.Width || height != _scene.Height)
@@ -221,8 +242,38 @@ namespace DRIT.Drawing.Imaging
                     : EmfOutputMode;
                 using var context = new EmfDrawingContext(Width, Height, _scene.DpiX, _scene.DpiY,
                     UseExcelCompatibleEmfCoordinates ? 16f : 1f, outputMode);
-                VectorScenePlayer.Play(_scene, context);
+                // an EMF has no group opacity and no mask: layers are rasterized into images on the way
+                using (var layered = new LayerRasterizer(context, LayerRasterizeDpi))
+                {
+                    VectorScenePlayer.Play(_scene, layered);
+                }
+
                 new MetafileWriter().Write(context.ToDocument(), stream);
+                return;
+            }
+
+            if (format.Equals(ImageFormat.Wmf))
+            {
+                // a placeable WMF: opaque polygons, rectangle and region clips, 24 bit images; what a WMF cannot hold (alpha, gradients, text, layers) is a bitmap drawn over
+                // the page as it is so far, which is why the context is told which command is being replayed
+                using var context = new DRIT.Drawing.Vector.Wmf.WmfDrawingContext(Width, Height, _scene.DpiX, _scene.DpiY)
+                {
+                    BackdropScene = _scene,
+                    RasterScale = LayerRasterizeDpi / 96f,
+                };
+                using (var layered = new LayerRasterizer(context, LayerRasterizeDpi))
+                {
+                    var state = new ReplayState();
+                    for (int i = 0; i < _scene.Commands.Count; i++)
+                    {
+                        context.Position = i;
+                        _scene.Commands[i].Replay(layered, state);
+                    }
+                }
+
+                WmfRasterizedParts = context.RasterizedParts;
+                var bytes = context.ToArray();
+                stream.Write(bytes, 0, bytes.Length);
                 return;
             }
 
@@ -255,6 +306,7 @@ namespace DRIT.Drawing.Imaging
             clone.UseExcelCompatibleEmfCoordinates = UseExcelCompatibleEmfCoordinates;
             clone.EmfOutputMode = EmfOutputMode;
             clone.UseClassicEmfOutput = UseClassicEmfOutput;
+            clone.LayerRasterizeDpi = LayerRasterizeDpi;
             return clone;
         }
 

@@ -19,7 +19,15 @@ namespace DRIT.Drawing.Codecs.Png
         }
 
         public static byte[] ReconstructFilters(byte[] raw, int width, int height, int stride, int bpp)
+            => ReconstructFilters(raw, width, height, stride, bpp, tolerant: false, out _);
+
+        /// <summary>
+        /// Undoes the row filters. With <paramref name="tolerant"/> a row that names a filter that does not exist ends the picture there
+        /// (libpng stops at that row too): the rows before it are returned and <paramref name="validRows"/> says how many there are.
+        /// </summary>
+        public static byte[] ReconstructFilters(byte[] raw, int width, int height, int stride, int bpp, bool tolerant, out int validRows)
         {
+            validRows = height;
             long required = (long)height * (stride + 1);
             if (raw.Length < required)
                 throw new InvalidDataException("PNG scanline data is shorter than the image requires.");
@@ -66,6 +74,11 @@ namespace DRIT.Drawing.Codecs.Png
                         }
                         break;
                     default:
+                        if (tolerant)
+                        {
+                            validRows = y;
+                            return result;
+                        }
                         throw new InvalidDataException($"PNG scanline uses invalid filter type {filterType}.");
                 }
 

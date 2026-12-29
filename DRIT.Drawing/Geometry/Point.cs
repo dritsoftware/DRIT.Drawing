@@ -5,19 +5,19 @@ namespace DRIT.Drawing.Geometry
     /// <summary>Represents an ordered pair of integer x- and y-coordinates.</summary>
     /// <remarks>
     /// A <see cref="Point"/> represents a location in a two-dimensional coordinate system.
-    /// X and Y are public fields for performance reasons, matching the System.Drawing API.
+    /// X and Y are properties, matching the System.Drawing API.
     /// </remarks>
     public struct Point : IEquatable<Point>
     {
         /// <summary>
         /// Gets or sets the x-coordinate.
         /// </summary>
-        public int X;
+        public int X { get; set; }
 
         /// <summary>
         /// Gets or sets the y-coordinate.
         /// </summary>
-        public int Y;
+        public int Y { get; set; }
 
         /// <summary>
         /// Initializes a new <see cref="Point"/> with the specified coordinates.
@@ -36,6 +36,15 @@ namespace DRIT.Drawing.Geometry
         /// Gets an empty <see cref="Point"/> (0, 0).
         /// </summary>
         public static readonly Point Empty = default;
+
+        /// <summary>Converts a <see cref="PointF"/> to a <see cref="Point"/> by rounding each coordinate to the nearest integer (halves go to the even integer, as in System.Drawing).</summary>
+        public static Point Round(PointF value) => new Point((int)Math.Round(value.X), (int)Math.Round(value.Y));
+
+        /// <summary>Converts a <see cref="PointF"/> to a <see cref="Point"/> by rounding each coordinate up.</summary>
+        public static Point Ceiling(PointF value) => new Point((int)Math.Ceiling(value.X), (int)Math.Ceiling(value.Y));
+
+        /// <summary>Converts a <see cref="PointF"/> to a <see cref="Point"/> by truncating each coordinate toward zero.</summary>
+        public static Point Truncate(PointF value) => new Point((int)value.X, (int)value.Y);
 
         /// <summary>
         /// Gets a value indicating whether this point is empty (0, 0).

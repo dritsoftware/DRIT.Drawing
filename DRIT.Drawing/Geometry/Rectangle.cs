@@ -14,22 +14,22 @@ namespace DRIT.Drawing.Geometry
         /// <summary>
         /// Gets or sets the x-coordinate of the top-left corner.
         /// </summary>
-        public int X;
+        public int X { get; set; }
 
         /// <summary>
         /// Gets or sets the y-coordinate of the top-left corner.
         /// </summary>
-        public int Y;
+        public int Y { get; set; }
 
         /// <summary>
         /// Gets or sets the width.
         /// </summary>
-        public int Width;
+        public int Width { get; set; }
 
         /// <summary>
         /// Gets or sets the height.
         /// </summary>
-        public int Height;
+        public int Height { get; set; }
 
         /// <summary>
         /// Initializes a new <see cref="Rectangle"/> with the specified location and size.
@@ -58,6 +58,15 @@ namespace DRIT.Drawing.Geometry
         /// </summary>
         public static readonly Rectangle Empty = default;
 
+        /// <summary>Converts a <see cref="RectangleF"/> to a <see cref="Rectangle"/> by rounding each value to the nearest integer (halves go to the even integer, as in System.Drawing).</summary>
+        public static Rectangle Round(RectangleF value) => RectangleF.Round(value);
+
+        /// <summary>Converts a <see cref="RectangleF"/> to a <see cref="Rectangle"/> by rounding each value up.</summary>
+        public static Rectangle Ceiling(RectangleF value) => RectangleF.Ceiling(value);
+
+        /// <summary>Converts a <see cref="RectangleF"/> to a <see cref="Rectangle"/> by truncating each value toward zero.</summary>
+        public static Rectangle Truncate(RectangleF value) => RectangleF.Truncate(value);
+
         // ── Derived edges ────────────────────────────────────────────────────────
 
         /// <summary>
@@ -81,9 +90,9 @@ namespace DRIT.Drawing.Geometry
         public int Bottom => Y + Height;
 
         /// <summary>
-        /// Gets a value indicating whether this rectangle is empty (Width or Height less than or equal to 0).
+        /// Gets a value indicating whether all numeric properties of this rectangle (X, Y, Width and Height) are zero, matching System.Drawing.Rectangle.IsEmpty. Note that a rectangle with a zero or negative width or height at a non-zero position is not empty by this definition; use Width/Height tests for degenerate-area checks.
         /// </summary>
-        public bool IsEmpty => Width <= 0 || Height <= 0;
+        public bool IsEmpty => Width == 0 && Height == 0 && X == 0 && Y == 0;
 
         /// <summary>
         /// Gets or sets the top-left corner of this rectangle.

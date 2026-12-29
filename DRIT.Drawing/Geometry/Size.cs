@@ -5,19 +5,19 @@ namespace DRIT.Drawing.Geometry
     /// <summary>Represents the size of a rectangular region with an ordered pair of integers.</summary>
     /// <remarks>
     /// A <see cref="Size"/> represents the width and height of a rectangle.
-    /// Width and Height are public fields for performance reasons, matching the System.Drawing API.
+    /// Width and Height are properties, matching the System.Drawing API.
     /// </remarks>
     public struct Size : IEquatable<Size>
     {
         /// <summary>
         /// Gets or sets the width.
         /// </summary>
-        public int Width;
+        public int Width { get; set; }
 
         /// <summary>
         /// Gets or sets the height.
         /// </summary>
-        public int Height;
+        public int Height { get; set; }
 
         /// <summary>
         /// Initializes a new <see cref="Size"/> with the specified width and height.
@@ -36,6 +36,33 @@ namespace DRIT.Drawing.Geometry
         /// Gets an empty <see cref="Size"/> (0, 0).
         /// </summary>
         public static readonly Size Empty = default;
+
+        /// <summary>Converts a <see cref="SizeF"/> to a <see cref="Size"/> by rounding each dimension to the nearest integer (halves go to the even integer, as in System.Drawing).</summary>
+        public static Size Round(SizeF value) => new Size((int)Math.Round(value.Width), (int)Math.Round(value.Height));
+
+        /// <summary>Converts a <see cref="SizeF"/> to a <see cref="Size"/> by rounding each dimension up.</summary>
+        public static Size Ceiling(SizeF value) => new Size((int)Math.Ceiling(value.Width), (int)Math.Ceiling(value.Height));
+
+        /// <summary>Converts a <see cref="SizeF"/> to a <see cref="Size"/> by truncating each dimension toward zero.</summary>
+        public static Size Truncate(SizeF value) => new Size((int)value.Width, (int)value.Height);
+
+        /// <summary>Multiplies a size by an integer.</summary>
+        public static Size operator *(Size size, int multiplier) => new Size(unchecked(size.Width * multiplier), unchecked(size.Height * multiplier));
+
+        /// <summary>Multiplies a size by an integer.</summary>
+        public static Size operator *(int multiplier, Size size) => size * multiplier;
+
+        /// <summary>Divides a size by an integer (integer division).</summary>
+        public static Size operator /(Size size, int divisor) => new Size(size.Width / divisor, size.Height / divisor);
+
+        /// <summary>Multiplies a size by a floating-point number.</summary>
+        public static SizeF operator *(Size size, float multiplier) => new SizeF(size.Width * multiplier, size.Height * multiplier);
+
+        /// <summary>Multiplies a size by a floating-point number.</summary>
+        public static SizeF operator *(float multiplier, Size size) => size * multiplier;
+
+        /// <summary>Divides a size by a floating-point number.</summary>
+        public static SizeF operator /(Size size, float divisor) => new SizeF(size.Width / divisor, size.Height / divisor);
 
         /// <summary>
         /// Gets a value indicating whether this size is empty (0, 0).

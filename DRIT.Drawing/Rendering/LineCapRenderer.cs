@@ -199,7 +199,7 @@ namespace DRIT.Drawing.Rendering
         {
             using (GraphicsPath flat = (GraphicsPath)source.Clone())
             {
-                flat.Flatten(null, 0.25f);
+                flat.FlattenExact(null, 0.25f);
                 PointF[] points = flat.PathPoints;
                 byte[] types = flat.PathTypes;
                 var figure = new List<PointF>();
@@ -212,7 +212,7 @@ namespace DRIT.Drawing.Rendering
                         if (figure.Count >= 3 && closeFigures)
                             AddPolygon(target, figure.ToArray());
                         else if (figure.Count >= 2)
-                            target.AddLines(figure.ToArray());
+                            target.AddLinesCore(figure.ToArray());
                         figure.Clear();
                     }
                     if (i < points.Length)
@@ -234,7 +234,7 @@ namespace DRIT.Drawing.Rendering
             bool flip = (area < 0) != reverse;
             if (flip)
                 Array.Reverse(points);
-            path.AddPolygon(points);
+            path.AddPolygonCore(points);
         }
 
         private static void AddOrientedSquare(GraphicsPath path, PointF p, PointF dir, float half)
@@ -254,11 +254,10 @@ namespace DRIT.Drawing.Rendering
             var d = Normalize(dir);
             var n = new PointF(-d.Y, d.X);
 
-            PointF tip = new PointF(p.X + d.X * (half * 5f), p.Y + d.Y * (half * 5f));
-            PointF left = new PointF(p.X - d.X * half + n.X * (half * 3f),
-                                     p.Y - d.Y * half + n.Y * (half * 3f));
-            PointF right = new PointF(p.X - d.X * half - n.X * (half * 3f),
-                                      p.Y - d.Y * half - n.Y * (half * 3f));
+            // an isosceles triangle: its base is the pen width, across the line at the end point, and its tip is half a pen width beyond the end point
+            PointF tip = new PointF(p.X + d.X * half, p.Y + d.Y * half);
+            PointF left = new PointF(p.X + n.X * half, p.Y + n.Y * half);
+            PointF right = new PointF(p.X - n.X * half, p.Y - n.Y * half);
             AddPolygon(path, new[] { left, tip, right });
         }
 

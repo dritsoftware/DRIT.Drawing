@@ -5,19 +5,19 @@ namespace DRIT.Drawing.Geometry
     /// <summary>Represents the size of a rectangular region with an ordered pair of floats.</summary>
     /// <remarks>
     /// A <see cref="SizeF"/> represents the width and height of a rectangle.
-    /// Width and Height are public fields for performance reasons, matching the System.Drawing API.
+    /// Width and Height are properties, matching the System.Drawing API.
     /// </remarks>
     public struct SizeF : IEquatable<SizeF>
     {
         /// <summary>
         /// Gets or sets the width.
         /// </summary>
-        public float Width;
+        public float Width { get; set; }
 
         /// <summary>
         /// Gets or sets the height.
         /// </summary>
-        public float Height;
+        public float Height { get; set; }
 
         /// <summary>
         /// Initializes a new <see cref="SizeF"/> with the specified width and height.
@@ -42,6 +42,18 @@ namespace DRIT.Drawing.Geometry
         /// Gets an empty <see cref="SizeF"/> (0, 0).
         /// </summary>
         public static readonly SizeF Empty = default;
+
+        /// <summary>Multiplies a size by a number.</summary>
+        public static SizeF operator *(SizeF size, float multiplier) => new SizeF(size.Width * multiplier, size.Height * multiplier);
+
+        /// <summary>Multiplies a size by a number.</summary>
+        public static SizeF operator *(float multiplier, SizeF size) => size * multiplier;
+
+        /// <summary>Divides a size by a number.</summary>
+        public static SizeF operator /(SizeF size, float divisor) => new SizeF(size.Width / divisor, size.Height / divisor);
+
+        /// <summary>Explicitly converts a size to a point with the same two numbers.</summary>
+        public static explicit operator PointF(SizeF size) => new PointF(size.Width, size.Height);
 
         /// <summary>
         /// Gets a value indicating whether this size is empty (0, 0).

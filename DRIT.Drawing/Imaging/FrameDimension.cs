@@ -15,19 +15,25 @@ namespace DRIT.Drawing.Imaging
         private FrameDimension(string guid) { Guid = new Guid(guid); }
 
         /// <summary>
+        /// Initializes a new <see cref="FrameDimension"/> with the specified GUID.
+        /// </summary>
+        /// <param name="guid">The GUID of the dimension.</param>
+        public FrameDimension(Guid guid) { Guid = guid; }
+
+        /// <summary>
         /// Gets the time dimension for multi-frame images.
         /// </summary>
-        public static readonly FrameDimension Time       = new FrameDimension("6aedbd6d-3fb5-418a-83a6-7f45229dc872");
+        public static FrameDimension Time { get; } = new FrameDimension("6aedbd6d-3fb5-418a-83a6-7f45229dc872");
 
         /// <summary>
         /// Gets the resolution dimension for multi-frame images.
         /// </summary>
-        public static readonly FrameDimension Resolution = new FrameDimension("84236f7b-3bd3-428f-8dab-4ea1439ca315");
+        public static FrameDimension Resolution { get; } = new FrameDimension("84236f7b-3bd3-428f-8dab-4ea1439ca315");
 
         /// <summary>
         /// Gets the page dimension for multi-frame images.
         /// </summary>
-        public static readonly FrameDimension Page       = new FrameDimension("7462dc86-6180-4c7e-8e3f-ee7333a7a483");
+        public static FrameDimension Page { get; } = new FrameDimension("7462dc86-6180-4c7e-8e3f-ee7333a7a483");
 
         /// <summary>
         /// Determines whether the specified object is equal to this <see cref="FrameDimension"/>.
@@ -42,6 +48,7 @@ namespace DRIT.Drawing.Imaging
         /// <summary>
         /// Returns a string representation of this <see cref="FrameDimension"/>.
         /// </summary>
-        public override string ToString()  => Guid.ToString();
+        public override string ToString()
+            => Guid == Time.Guid ? "Time" : Guid == Resolution.Guid ? "Resolution" : Guid == Page.Guid ? "Page" : "[FrameDimension: " + Guid + "]";
     }
 }

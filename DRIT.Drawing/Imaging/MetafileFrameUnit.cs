@@ -8,31 +8,31 @@ namespace DRIT.Drawing.Imaging
         /// <summary>
         /// Pixel units.
         /// </summary>
-        Pixel,
+        Pixel = 2,
 
         /// <summary>
         /// Point units (1/72 inch).
         /// </summary>
-        Point,
+        Point = 3,
 
         /// <summary>
         /// Inch units.
         /// </summary>
-        Inch,
+        Inch = 4,
 
         /// <summary>
         /// Document units (1/300 inch).
         /// </summary>
-        Document,
+        Document = 5,
 
         /// <summary>
         /// Millimeter units.
         /// </summary>
-        Millimeter,
+        Millimeter = 6,
 
         /// <summary>
         /// GDI-compatible units.
         /// </summary>
-        GdiCompatible,
+        GdiCompatible = 7,
     }
 }

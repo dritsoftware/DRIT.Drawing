@@ -31,6 +31,15 @@ namespace DRIT.Drawing.Codecs.Jpeg
         /// <summary>SOF type that was used to produce this header.</summary>
         public SofType Type { get; private set; }
 
+        /// <summary>A copy of this header that describes the frame at another size (a reduced decode).</summary>
+        public FrameHeader WithSize(int width, int height)
+        {
+            var copy = (FrameHeader)MemberwiseClone();
+            copy.Width = width;
+            copy.Height = height;
+            return copy;
+        }
+
         // ── Factory ──────────────────────────────────────────────────────────────
 
         /// <summary>

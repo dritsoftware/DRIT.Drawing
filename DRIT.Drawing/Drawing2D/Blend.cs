@@ -6,12 +6,12 @@ namespace DRIT.Drawing.Drawing2D
     public sealed class Blend
     {
         /// <summary>
-        /// Initializes a new <see cref="Blend"/> with empty factor and position arrays.
+        /// Initializes a new <see cref="Blend"/> with one factor and one position, as System.Drawing does.
         /// </summary>
         public Blend()
         {
-            Factors   = System.Array.Empty<float>();
-            Positions = System.Array.Empty<float>();
+            Factors   = new float[1];
+            Positions = new float[1];
         }
 
         /// <summary>
@@ -33,5 +33,14 @@ namespace DRIT.Drawing.Drawing2D
         /// Gets or sets the array of blend positions.
         /// </summary>
         public float[] Positions { get; set; }
+
+        /// <summary>Checks the rules GDI+ applies when a blend is assigned to a brush.</summary>
+        internal void ValidateForBrush()
+        {
+            if (Factors == null || Positions == null || Factors.Length != Positions.Length)
+                throw new System.ArgumentException("The factors and positions of a blend must have the same length.");
+            if (Positions.Length >= 2 && (Positions[0] != 0f || Positions[Positions.Length - 1] != 1f))
+                throw new System.ArgumentException("The first position of a blend must be 0 and the last 1.");
+        }
     }
 }

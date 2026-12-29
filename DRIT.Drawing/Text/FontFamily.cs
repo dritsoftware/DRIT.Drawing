@@ -95,7 +95,7 @@ namespace DRIT.Drawing.Text
         /// </summary>
         /// <param name="style">The font style.</param>
         /// <returns>The cell ascent in design units.</returns>
-        public int GetCellAscent(Enums.FontStyle style) => RoundMetric(_data.GetMetrics(style).Ascender, 1854);
+        public int GetCellAscent(Enums.FontStyle style) => RoundMetric(_data.GetMetrics(style).CellAscent, 1854);
 
         /// <summary>
         /// Gets the cell descent of the font in design units.
@@ -104,9 +104,7 @@ namespace DRIT.Drawing.Text
         /// <returns>The cell descent in design units.</returns>
         public int GetCellDescent(Enums.FontStyle style)
         {
-            var metrics = _data.GetMetrics(style);
-            double descent = metrics.Descender <= 0 ? -metrics.Descender : metrics.Descender;
-            return RoundMetric(descent, 434);
+            return RoundMetric(_data.GetMetrics(style).CellDescent, 434);
         }
 
         /// <summary>
@@ -116,9 +114,30 @@ namespace DRIT.Drawing.Text
         /// <returns>The line spacing in design units.</returns>
         public int GetLineSpacing(Enums.FontStyle style)
         {
-            var metrics = _data.GetMetrics(style);
-            double descent = metrics.Descender <= 0 ? -metrics.Descender : metrics.Descender;
-            return RoundMetric(metrics.Ascender + descent + metrics.LineGap, 2048);
+            return RoundMetric(_data.GetMetrics(style).LineSpacing, 2048);
+        }
+
+        /// <summary>
+        /// Gets the distance between two lines of text as a multiple of the font size (WPF's <c>FontFamily.LineSpacing</c>): the cell height plus the line gap, divided
+        /// by the em height. For Arial it is about 1.149.
+        /// </summary>
+        /// <param name="style">The font style.</param>
+        /// <returns>The line spacing in ems.</returns>
+        public double GetLineSpacingInEm(Enums.FontStyle style)
+            => (double)GetLineSpacing(style) / Math.Max(1, GetEmHeight(style));
+
+        /// <summary>
+        /// Gets the distance from the top of a line to its baseline as a multiple of the font size (WPF's <c>FontFamily.Baseline</c>). The line gap is shared
+        /// equally above and below the text, so it is the cell ascent plus half the gap, divided by the em height: about 0.922 for Arial, where
+        /// <see cref="GetCellAscent"/> alone gives 0.905.
+        /// </summary>
+        /// <param name="style">The font style.</param>
+        /// <returns>The baseline position in ems.</returns>
+        public double GetBaselineInEm(Enums.FontStyle style)
+        {
+            int ascent = GetCellAscent(style);
+            int gap = Math.Max(0, GetLineSpacing(style) - ascent - GetCellDescent(style));
+            return (ascent + gap / 2.0) / Math.Max(1, GetEmHeight(style));
         }
 
         /// <summary>
@@ -134,6 +153,34 @@ namespace DRIT.Drawing.Text
         public void Dispose()
         {
         }
+
+        /// <summary>Gets the font families that are installed on this system.</summary>
+        public static FontFamily[] Families => InstalledFontCollection.Default.Families;
+
+        /// <summary>Gets the font families that are installed, as <see cref="Families"/>; the graphics does not matter.</summary>
+        /// <exception cref="ArgumentNullException"><paramref name="graphics"/> is null.</exception>
+        public static FontFamily[] GetFamilies(Graphics graphics)
+        {
+            if (graphics == null)
+                throw new ArgumentNullException(nameof(graphics));
+            return Families;
+        }
+
+        /// <summary>
+        /// Gets the name of this family. The family has one name, so <paramref name="language"/> is not used.
+        /// </summary>
+        /// <param name="language">A language identifier.</param>
+        public string GetName(int language) => Name;
+
+        /// <summary>Determines whether another object is a family with the same name (ignoring case).</summary>
+        public override bool Equals(object? obj)
+            => obj is FontFamily other && (ReferenceEquals(other, this) || string.Equals(other.Name, Name, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Returns a hash code over the family name, ignoring case.</summary>
+        public override int GetHashCode() => StringComparer.OrdinalIgnoreCase.GetHashCode(Name);
+
+        /// <summary>Returns <c>[FontFamily: Name=Arial]</c>.</summary>
+        public override string ToString() => "[" + nameof(FontFamily) + ": Name=" + Name + "]";
 
         internal FontMetricsData GetMetricsData(Enums.FontStyle style) => _data.GetMetrics(style);
 
@@ -197,9 +244,18 @@ namespace DRIT.Drawing.Text
 
         public static FontFamilyData CreateFallback(string name)
         {
-            var metrics = GuessGenericMetrics(name);
             var data = new FontFamilyData(name);
-            data.AddDefaultStyles(metrics);
+
+            // GDI+ draws and measures a family that is not installed with the generic sans-serif family (Microsoft Sans Serif on Windows), and so does this
+            // library; only without any installed font the metrics are guessed from the name.
+            FontFamily? standIn = GenericFontResolver.Resolve(GenericFontFamilies.SansSerif);
+            if (standIn != null)
+            {
+                data.MergeFrom(standIn.CloneData());
+                return data;
+            }
+
+            data.AddDefaultStyles(GuessGenericMetrics(name));
             return data;
         }
 
@@ -309,8 +365,11 @@ namespace DRIT.Drawing.Text
         public static readonly FontMetricsData GenericMonospace = new FontMetricsData(2048, 1705, -443, 0, -100, 50, 512, 50);
 
         public FontMetricsData(double unitsPerEm, double ascender, double descender, double lineGap,
-            double underlinePosition, double underlineThickness, double strikeoutPosition, double strikeoutSize)
+            double underlinePosition, double underlineThickness, double strikeoutPosition, double strikeoutSize,
+            double winAscent = 0, double winDescent = 0)
         {
+            WinAscent = winAscent;
+            WinDescent = winDescent;
             UnitsPerEm = unitsPerEm;
             Ascender = ascender;
             Descender = descender;
@@ -325,6 +384,30 @@ namespace DRIT.Drawing.Text
         public double Ascender { get; }
         public double Descender { get; }
         public double LineGap { get; }
+        /// <summary>OS/2 usWinAscent in design units; 0 when the font has no OS/2 table.</summary>
+        public double WinAscent { get; }
+        /// <summary>OS/2 usWinDescent in design units (positive); 0 when the font has no OS/2 table.</summary>
+        public double WinDescent { get; }
+        public bool HasWinMetrics => WinAscent > 0 || WinDescent > 0;
+
+        /// <summary>|hhea descender|, whatever the sign convention of the source.</summary>
+        public double HheaDescent => Descender <= 0 ? -Descender : Descender;
+
+        /// <summary>Cell ascent as GDI+ reports it: the OS/2 win ascent, or the hhea ascender without an OS/2 table.</summary>
+        public double CellAscent => HasWinMetrics ? WinAscent : Ascender;
+
+        /// <summary>Cell descent as GDI+ reports it: the OS/2 win descent, or |hhea descender| without an OS/2 table.</summary>
+        public double CellDescent => HasWinMetrics ? WinDescent : HheaDescent;
+
+        /// <summary>Line spacing as GDI+ reports it: the larger of the hhea sum (with line gap) and the win sum.</summary>
+        public double LineSpacing
+        {
+            get
+            {
+                double hhea = Ascender + HheaDescent + LineGap;
+                return HasWinMetrics ? Math.Max(hhea, WinAscent + WinDescent) : hhea;
+            }
+        }
         public double UnderlinePosition { get; }
         public double UnderlineThickness { get; }
         public double StrikeoutPosition { get; }
@@ -335,6 +418,7 @@ namespace DRIT.Drawing.Text
             if (metrics == null)
                 throw new ArgumentNullException(nameof(metrics));
 
+            var full = metrics as DRIT.Drawing.Font.Core.FontMetrics;
             return new FontMetricsData(
                 metrics.UnitsPerEM,
                 metrics.Ascender,
@@ -343,7 +427,9 @@ namespace DRIT.Drawing.Text
                 metrics.UnderlinePosition,
                 metrics.UnderlineThickness,
                 metrics.StrikeoutPosition,
-                metrics.StrikeoutSize);
+                metrics.StrikeoutSize,
+                full?.WinAscent ?? 0,
+                full?.WinDescent ?? 0);
         }
     }
 }

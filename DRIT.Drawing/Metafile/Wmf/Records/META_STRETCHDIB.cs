@@ -20,6 +20,11 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
         public TernaryRasterOperation RasterOperation { get; set; }
 
         /// <summary>
+        ///     Defines whether the colours of the bitmap are RGB values or indexes into a palette (a 16-bit field after the raster operation, which GDI writes and the record needs to be read at all).
+        /// </summary>
+        public ColorUsage ColorUsage { get; set; }
+
+        /// <summary>
         ///     Defines the height, in logical units, of the source rectangle.
         /// </summary>
         public short SrcHeight { get; set; }
@@ -75,6 +80,7 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
             long endPosition = reader.BaseStream.Position + (Header.RecordSize * 2) - 6;
 
             RasterOperation = (TernaryRasterOperation)reader.ReadUInt32();
+            ColorUsage = (ColorUsage)reader.ReadUInt16();
             SrcHeight = reader.ReadInt16();
             SrcWidth = reader.ReadInt16();
             YSrc = reader.ReadInt16();
@@ -90,25 +96,20 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
             }
         }
 
+        // the parameters only: like every other record, the header is written by the metafile writer (this one used to write it as well, so a file had it twice)
         public override void Write(BinaryWriter writer)
         {
-            using var payloadStream = new MemoryStream();
-            using var payloadWriter = new BinaryWriter(payloadStream);
-
-            payloadWriter.Write((uint)RasterOperation);
-            payloadWriter.Write(SrcHeight);
-            payloadWriter.Write(SrcWidth);
-            payloadWriter.Write(YSrc);
-            payloadWriter.Write(XSrc);
-            payloadWriter.Write(DestHeight);
-            payloadWriter.Write(DestWidth);
-            payloadWriter.Write(YDest);
-            payloadWriter.Write(XDest);
-            Target.Write(payloadWriter);
-
-            Header.RecordSize = (uint)((payloadStream.Length + 6) / 2);
-            Header.Write(writer);
-            writer.Write(payloadStream.ToArray());
+            writer.Write((uint)RasterOperation);
+            writer.Write((ushort)ColorUsage);
+            writer.Write(SrcHeight);
+            writer.Write(SrcWidth);
+            writer.Write(YSrc);
+            writer.Write(XSrc);
+            writer.Write(DestHeight);
+            writer.Write(DestWidth);
+            writer.Write(YDest);
+            writer.Write(XDest);
+            Target.Write(writer);
         }
     }
 }

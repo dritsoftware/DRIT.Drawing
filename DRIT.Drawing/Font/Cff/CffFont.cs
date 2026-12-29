@@ -141,6 +141,8 @@ namespace DRIT.Drawing.Font.Cff
                 {
                     m.TypoAscender  = sfnt.Os2Table.TypoAscender;
                     m.TypoDescender = sfnt.Os2Table.TypoDescender;
+                    m.WinAscent     = sfnt.Os2Table.WinAscent;
+                    m.WinDescent    = sfnt.Os2Table.WinDescent;
                 }
                 else
                 {

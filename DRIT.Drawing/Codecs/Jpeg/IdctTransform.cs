@@ -176,6 +176,154 @@ namespace DRIT.Drawing.Codecs.Jpeg
             }
         }
 
+        [ThreadStatic]
+        private static double[]? _reducedTemp;
+
+        /// <summary>
+        /// The picture of an 8x8 block at 1/2, 1/4 or 1/8 of the size (n = 4, 2 or 1 samples a side), computed without the full block: every output sample is the
+        /// mean of the 8/n by 8/n samples it stands for, which is exactly the area average of the full-size decode. The mean of a basis function over a group of
+        /// samples is tabulated once per n (<c>ReducedBoxTable</c>); all 8 coefficients of a row and column take part, so a steep ramp inside a block comes out
+        /// straight (using only the lowest n coefficients would make it zigzag).
+        /// </summary>
+        public static void TransformReducedBlock(int[] coeffs, int n, byte[] destination)
+        {
+            if (n == 8) { TransformBlock(coeffs, destination); return; }
+            if (n == 1)
+            {
+                destination[0] = Clamp(DivRound(coeffs[0], 8) + 128);
+                return;
+            }
+
+            double[] temp = _reducedTemp ??= new double[64];
+            if (n == 4)
+                ReducedFour(coeffs, temp, destination);
+            else
+                ReducedTwo(coeffs, temp, destination);
+        }
+
+        // The mean of two neighbouring samples of the 8-point inverse DCT is a 4-point inverse DCT of folded coefficients, and the mean of
+        // four is a two-point one, because the cosine of the mean of a group factors: mean over x = 2k, 2k+1 of cos((2x+1)u pi/16) is
+        // cos((2k+1) u pi/8) * cos(u pi/16). So the matrix product of the table (ReducedBoxTable) is done as butterflies, which is the same
+        // sum with about a third of the multiplications and no table walk. Frequency 4 never reaches a half-size sample and the even
+        // frequencies above 0 never reach a quarter-size one (UsesCoefficient), so they are not read.
+        private static readonly double[] FoldWeight = BuildFoldWeights();
+        private static readonly double CosPi8 = Math.Cos(Math.PI / 8), CosThreePi8 = Math.Cos(3 * Math.PI / 8), CosPi4 = Math.Cos(Math.PI / 4);
+
+        private static double[] BuildFoldWeights()
+        {
+            var w = new double[8];
+            for (int u = 0; u < 8; u++)
+                w[u] = 0.5 * (u == 0 ? 1.0 / Math.Sqrt(2.0) : 1.0) * Math.Cos(u * Math.PI / 16.0);
+            return w;
+        }
+
+        /// <summary>One dimension of a half-size block: the four samples from the eight coefficients, with the weights of the frequencies applied.</summary>
+        private static void FourPoint(double f0, double f1, double f2, double f3, double f5, double f6, double f7,
+            out double s0, out double s1, out double s2, out double s3)
+        {
+            double[] w = FoldWeight;
+            double g0 = w[0] * f0;
+            double g1 = w[1] * f1 - w[7] * f7;
+            double g2 = w[2] * f2 - w[6] * f6;
+            double g3 = w[3] * f3 - w[5] * f5;
+            double even0 = g0 + g2 * CosPi4, even1 = g0 - g2 * CosPi4;
+            double odd0 = g1 * CosPi8 + g3 * CosThreePi8, odd1 = g1 * CosThreePi8 - g3 * CosPi8;
+            s0 = even0 + odd0;
+            s3 = even0 - odd0;
+            s1 = even1 + odd1;
+            s2 = even1 - odd1;
+        }
+
+        private static void ReducedFour(int[] c, double[] temp, byte[] destination)
+        {
+            // rows of the coefficients: temp[v][k], k = the four samples across, still a coefficient (weighted) down
+            for (int v = 0; v < 8; v++)
+            {
+                int at = v * 8;
+                FourPoint(c[at], c[at + 1], c[at + 2], c[at + 3], c[at + 5], c[at + 6], c[at + 7],
+                    out temp[v * 4], out temp[v * 4 + 1], out temp[v * 4 + 2], out temp[v * 4 + 3]);
+            }
+            for (int k = 0; k < 4; k++)
+            {
+                FourPoint(temp[k], temp[4 + k], temp[8 + k], temp[12 + k], temp[20 + k], temp[24 + k], temp[28 + k],
+                    out double s0, out double s1, out double s2, out double s3);
+                destination[k] = Clamp((int)Math.Round(s0) + 128);
+                destination[4 + k] = Clamp((int)Math.Round(s1) + 128);
+                destination[8 + k] = Clamp((int)Math.Round(s2) + 128);
+                destination[12 + k] = Clamp((int)Math.Round(s3) + 128);
+            }
+        }
+
+        private static void ReducedTwo(int[] c, double[] temp, byte[] destination)
+        {
+            // box[1][u] = (-1)^u box[0][u], and the even frequencies above 0 have a mean of zero: one sample is E + O, the other E - O
+            double[] box = ReducedBoxTable[2];
+            double b0 = box[0], b1 = box[1], b3 = box[3], b5 = box[5], b7 = box[7];
+            for (int v = 0; v < 8; v++)
+            {
+                int at = v * 8;
+                double even = b0 * c[at];
+                double odd = b1 * c[at + 1] + b3 * c[at + 3] + b5 * c[at + 5] + b7 * c[at + 7];
+                temp[v * 2] = even + odd;
+                temp[v * 2 + 1] = even - odd;
+            }
+            for (int k = 0; k < 2; k++)
+            {
+                double even = b0 * temp[k];
+                double odd = b1 * temp[2 + k] + b3 * temp[6 + k] + b5 * temp[10 + k] + b7 * temp[14 + k];
+                destination[k] = Clamp((int)Math.Round(even + odd) + 128);
+                destination[2 + k] = Clamp((int)Math.Round(even - odd) + 128);
+            }
+        }
+
+        /// <summary>
+        /// Whether horizontal (or vertical) frequency <paramref name="frequency"/> contributes to the samples of a block reduced to
+        /// <paramref name="n"/> a side. The mean of a basis function over a group of samples is zero for some frequencies (for n = 2 the
+        /// even ones above 0, for n = 4 frequency 4), so the coefficients that combine only such frequencies never reach the output and a
+        /// decode need not keep them.
+        /// </summary>
+        public static bool UsesCoefficient(int n, int frequency)
+        {
+            if (n >= 8)
+                return true;
+            if (n == 1)
+                return frequency == 0;
+
+            double[] box = ReducedBoxTable[n];
+            for (int k = 0; k < n; k++)
+            {
+                if (Math.Abs(box[k * 8 + frequency]) > 1e-9)
+                    return true;
+            }
+            return false;
+        }
+
+        private static int DivRound(int value, int divisor)
+            => value >= 0 ? (value + divisor / 2) / divisor : -((-value + divisor / 2) / divisor);
+
+        private static readonly double[][] ReducedBoxTable = { Array.Empty<double>(), Array.Empty<double>(), BuildReducedBox(2), Array.Empty<double>(), BuildReducedBox(4) };
+
+        // box[k * 8 + u]: the mean, over the 8/n samples of group k, of the one-dimensional basis function u of the 8-point inverse DCT (scaled by 1/2, so that
+        // the two dimensions together carry the usual 1/4).
+        private static double[] BuildReducedBox(int n)
+        {
+            int group = 8 / n;
+            var table = new double[n * 8];
+            for (int k = 0; k < n; k++)
+                for (int u = 0; u < 8; u++)
+                {
+                    double sum = 0;
+                    for (int x = k * group; x < (k + 1) * group; x++)
+                        sum += Math.Cos((2 * x + 1) * u * Math.PI / 16.0);
+                    double weight = 0.5 * (u == 0 ? 1.0 / Math.Sqrt(2.0) : 1.0) * sum / group;
+                    // Where the mean is zero by symmetry the sum above is a rounding residue (about 1e-17). Making it exactly zero keeps a
+                    // coefficient that is not kept from nudging a sample that lies on a rounding tie, so a decode that drops such
+                    // coefficients gives the same samples as one that keeps them.
+                    table[k * 8 + u] = Math.Abs(weight) < 1e-12 ? 0.0 : weight;
+                }
+            return table;
+        }
+
         private static byte Clamp(int value) => value < 0 ? (byte)0 : value > 255 ? (byte)255 : (byte)value;
 
         // ── Reference implementation (tests only) ────────────────────────────────

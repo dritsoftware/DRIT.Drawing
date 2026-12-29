@@ -48,7 +48,7 @@ namespace DRIT.Drawing.Tests.Codecs
             using var ms = new MemoryStream();
             src.Save(ms, fmt);
             ms.Position = 0;
-            return new Bitmap(ms);
+            return new Bitmap(ms, ImageDecodeLimits.Default);
         }
 
         

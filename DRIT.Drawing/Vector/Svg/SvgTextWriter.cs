@@ -47,6 +47,59 @@ namespace DRIT.Drawing.Vector.Svg
                 WritePathMode(text, font, brush, layoutRect, format);
         }
 
+        /// <summary>Writes text whose characters have the given advances: text mode gives the x of every character, path mode draws the characters one by one.</summary>
+        public void WriteText(string text, DRIT.Drawing.Text.Font font, Brush brush,
+                              RectangleF layoutRect, DRIT.Drawing.Text.StringFormat? format, IReadOnlyList<float> advances)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+
+            if (_params.TextMode != SvgTextMode.Text)
+            {
+                var capturedPaths = new List<GraphicsPath>();
+                using var capture = new GlyphCaptureGraphics(capturedPaths);
+                capture.DrawString(text, font, brush, layoutRect, format, advances);
+                WriteCaptured(capturedPaths, brush);
+                return;
+            }
+
+            float em = DRIT.Drawing.Text.TextLayoutEngine.FontSizeToPixels(font.Size, font.Unit, 96f);
+            var family = font.FontFamily;
+            var style = font.Style;
+            float ascent = family.GetCellAscent(style) * em / Math.Max(1, family.GetEmHeight(style));
+            var xs = new System.Text.StringBuilder();
+            float x = layoutRect.X;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (i > 0) xs.Append(' ');
+                xs.Append(x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+                x += advances[i];
+            }
+
+            _w.WriteStartElement("text");
+            WriteTextAttributes(font, brush);
+            _w.WriteStartElement("tspan");
+            _w.WriteAttribute("x", xs.ToString());
+            _w.WriteAttribute("y", layoutRect.Y + ascent);
+            _w.Underlying.WriteString(text);
+            _w.WriteEndElement();
+            _w.WriteEndElement();
+        }
+
+        private void WriteTextAttributes(DRIT.Drawing.Text.Font font, Brush brush)
+        {
+            string fill = SvgBrushWriter.WriteFillRef(brush, _defs);
+            string? opacity = SvgBrushWriter.WriteFillOpacity(brush);
+            _w.WriteAttribute("font-family", CssFontFamily(font.FontFamily.Name));
+            _w.WriteAttribute("font-size", DRIT.Drawing.Text.TextLayoutEngine.FontSizeToPixels(font.Size, font.Unit, 96f));
+            if ((font.Style & FontStyle.Bold) != 0)
+                _w.WriteAttribute("font-weight", "bold");
+            if ((font.Style & FontStyle.Italic) != 0)
+                _w.WriteAttribute("font-style", "italic");
+            _w.WriteAttribute("fill", fill);
+            if (opacity != null)
+                _w.WriteAttribute("fill-opacity", opacity);
+        }
+
         // ── Path mode: vectorize glyphs ───────────────────────────────────────
 
         /// <summary>
@@ -60,7 +113,11 @@ namespace DRIT.Drawing.Vector.Svg
             var capturedPaths = new List<GraphicsPath>();
             using var capture = new GlyphCaptureGraphics(capturedPaths);
             capture.DrawString(text, font, brush, layoutRect, format);
+            WriteCaptured(capturedPaths, brush);
+        }
 
+        private void WriteCaptured(List<GraphicsPath> capturedPaths, Brush brush)
+        {
             string fill = SvgBrushWriter.WriteFillRef(brush, _defs);
             string? opacity = SvgBrushWriter.WriteFillOpacity(brush);
 
@@ -112,39 +169,10 @@ namespace DRIT.Drawing.Vector.Svg
             var lines = DRIT.Drawing.Text.TextLayoutEngine.Layout(text, font, layoutRect, format, 96f, 96f);
             if (lines.Count == 0) return;
 
-            string fill = SvgBrushWriter.WriteFillRef(brush, _defs);
-            string? opacity = SvgBrushWriter.WriteFillOpacity(brush);
-
+            // SVG font-size is in user units (pixels here); the layout above also runs at 96 dpi. A run is placed by its own start and baseline, so the anchor stays at the start and
+            // the baseline is the alphabetic one.
             _w.WriteStartElement("text");
-            _w.WriteAttribute("font-family", CssFontFamily(font.FontFamily.Name));
-            // SVG font-size is in user units (pixels here); the layout above also runs at 96 dpi.
-            _w.WriteAttribute("font-size", DRIT.Drawing.Text.TextLayoutEngine.FontSizeToPixels(font.Size, font.Unit, 96f));
-            if ((font.Style & FontStyle.Bold) != 0)
-                _w.WriteAttribute("font-weight", "bold");
-            if ((font.Style & FontStyle.Italic) != 0)
-                _w.WriteAttribute("font-style", "italic");
-            _w.WriteAttribute("fill", fill);
-            if (opacity != null)
-                _w.WriteAttribute("fill-opacity", opacity);
-
-            var sf = format ?? DRIT.Drawing.Text.StringFormat.GenericDefault;
-            string anchor = sf.Alignment switch
-            {
-                DRIT.Drawing.Text.StringAlignment.Near   => "start",
-                DRIT.Drawing.Text.StringAlignment.Center => "middle",
-                DRIT.Drawing.Text.StringAlignment.Far    => "end",
-                _ => "start",
-            };
-            _w.WriteAttributeOptional("text-anchor", anchor, "start");
-
-            string baseline = sf.LineAlignment switch
-            {
-                DRIT.Drawing.Text.StringAlignment.Near   => "text-before-edge",
-                DRIT.Drawing.Text.StringAlignment.Center => "central",
-                DRIT.Drawing.Text.StringAlignment.Far    => "text-after-edge",
-                _ => "text-before-edge",
-            };
-            _w.WriteAttributeOptional("dominant-baseline", baseline, "text-before-edge");
+            WriteTextAttributes(font, brush);
 
             foreach (var line in lines)
             {
@@ -179,6 +207,8 @@ namespace DRIT.Drawing.Vector.Svg
             {
                 return new DRIT.Drawing.Imaging.Bitmap(1, 1, PixelFormat.Format32bppArgb);
             }
+
+            internal override bool PaintsPixels => false;
 
             protected override void FillPathCore(Brush brush, GraphicsPath path, FillMode fillMode)
             {

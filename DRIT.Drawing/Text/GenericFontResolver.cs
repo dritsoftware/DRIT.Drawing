@@ -51,7 +51,8 @@ namespace DRIT.Drawing.Text
                     case GenericFontFamilies.Monospace:
                         return new[] { "Courier New", "Consolas", "Lucida Console" };
                     default:
-                        return new[] { "Arial", "Segoe UI", "Tahoma", "Microsoft Sans Serif", "Verdana" };
+                        // GDI+ maps its generic sans-serif family to Microsoft Sans Serif; Arial stays the stand-in when that font is not installed.
+                        return new[] { "Microsoft Sans Serif", "Arial", "Segoe UI", "Tahoma", "Verdana" };
                 }
             }
 

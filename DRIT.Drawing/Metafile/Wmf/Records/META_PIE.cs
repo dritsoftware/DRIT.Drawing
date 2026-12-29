@@ -1,52 +1,54 @@
 namespace DRIT.Drawing.Metafile.Wmf.Records
 {
-    /// <summary>
-    ///     The META_PIE record draws a pie-shaped wedge bounded by the intersection of an ellipse and two radials. 
-    ///     The pie is outlined by using the pen and filled by using the brush that are defined in the playback device context.
-    /// </summary>
-    /// <remarks>
-    ///     2.3.3.13 META_PIE Record
-    /// </remarks>
+    using System.IO;
+    using DRIT.Drawing.Metafile.Wmf.Enumerations;
+
+    /// <summary>Draws a pie-shaped wedge of an ellipse (MS-WMF 2.3.3.13).</summary>
     internal class META_PIE : Record
     {
-        /// <summary>
-        ///     Defines the y-coordinate, in logical coordinates, of the endpoint of the second radial.
-        /// </summary>
         public short YRadial2;
 
-        /// <summary>
-        ///     Defines the x-coordinate, in logical coordinates, of the endpoint of the second radial.
-        /// </summary>
         public short XRadial2;
 
-        /// <summary>
-        ///     Defines the y-coordinate, in logical coordinates, of the endpoint of the first radial.
-        /// </summary>
         public short YRadial1;
 
-        /// <summary>
-        ///     Defines the x-coordinate, in logical coordinates, of the endpoint of the first radial.
-        /// </summary>
         public short XRadial1;
 
-        /// <summary>
-        ///     Defines the y-coordinate, in logical units, of the lower-right corner of the bounding rectangle.
-        /// </summary>
         public short BottomRect;
 
-        /// <summary>
-        ///     Defines the x-coordinate, in logical units, of the lower-right corner of the bounding rectangle.
-        /// </summary>
         public short RightRect;
 
-        /// <summary>
-        ///     Defines the y-coordinate, in logical units, of the upper-left corner of the bounding rectangle.
-        /// </summary>
         public short TopRect;
 
-        /// <summary>
-        ///     Defines the x-coordinate, in logical units, of the upper-left corner of the bounding rectangle.
-        /// </summary>
         public short LeftRect;
+
+        public META_PIE()
+        {
+            Header.RecordFunction = RecordType.META_PIE;
+        }
+
+        public override void Read(BinaryReader reader)
+        {
+            YRadial2 = reader.ReadInt16();
+            XRadial2 = reader.ReadInt16();
+            YRadial1 = reader.ReadInt16();
+            XRadial1 = reader.ReadInt16();
+            BottomRect = reader.ReadInt16();
+            RightRect = reader.ReadInt16();
+            TopRect = reader.ReadInt16();
+            LeftRect = reader.ReadInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(YRadial2);
+            writer.Write(XRadial2);
+            writer.Write(YRadial1);
+            writer.Write(XRadial1);
+            writer.Write(BottomRect);
+            writer.Write(RightRect);
+            writer.Write(TopRect);
+            writer.Write(LeftRect);
+        }
     }
 }

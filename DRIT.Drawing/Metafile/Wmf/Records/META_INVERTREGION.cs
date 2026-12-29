@@ -1,16 +1,26 @@
-﻿namespace DRIT.Drawing.Metafile.Wmf.Records
+namespace DRIT.Drawing.Metafile.Wmf.Records
 {
-    /// <summary>
-    ///     The META_INVERTREGION record draws a region in which the colors are inverted.
-    /// </summary>
-    /// <remarks>
-    ///     2.3.3.9 META_INVERTREGION Record
-    /// </remarks>
+    using System.IO;
+    using DRIT.Drawing.Metafile.Wmf.Enumerations;
+
+    /// <summary>Inverts the colours of a region (MS-WMF 2.3.3.7): the object table index of the region.</summary>
     internal class META_INVERTREGION : Record
     {
-        /// <summary>
-        ///     Used to index into the WMF Object Table to get the region to be inverted.
-        /// </summary>
         public ushort Region;
+
+        public META_INVERTREGION()
+        {
+            Header.RecordFunction = RecordType.META_INVERTREGION;
+        }
+
+        public override void Read(BinaryReader reader)
+        {
+            Region = reader.ReadUInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(Region);
+        }
     }
 }

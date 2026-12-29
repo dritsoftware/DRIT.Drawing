@@ -33,6 +33,8 @@ namespace DRIT.Drawing.Metafile.Emf
                 var header = new RecordHeader();
                 header.Read(reader);
 
+                // a record is at least its two header words and ends inside the data: anything else ends the file (a size that does not move forward would be read for ever)
+                if (header.Size < 8 || (long)header.Size > stream.Length - stream.Position + 8) break;
                 long expectedEndPosition = stream.Position + (header.Size) - 8;
                 var record = CreateRecord(header, reader);
                 if (record == null)

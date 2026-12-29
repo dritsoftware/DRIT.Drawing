@@ -132,6 +132,21 @@ namespace DRIT.Drawing.Vector.Svg
                 _defs.RegisterClip(_clip, null);
         }
 
+        public void DrawString(string s, DRIT.Drawing.Text.Font font, Brush brush,
+                                RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances)
+            => DrawString(s, font, brush, layoutRect, format);
+
+        public void BeginLayer(LayerOptions options)
+        {
+            var mask = LayerMasks.AlphaOnlyOf(options);
+            if (mask != null)
+                _defs.RegisterBrush(mask);
+            if (!_clip.IsInfinite())
+                _defs.RegisterClip(_clip, null);
+        }
+
+        public void EndLayer() { }
+
         public void Dispose()
         {
             if (_disposed) return;

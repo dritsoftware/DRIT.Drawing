@@ -21,10 +21,21 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
         /// </summary>
         public short XOffset;
 
+        public META_OFFSETWINDOWORG()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_OFFSETWINDOWORG;
+        }
+
         public override void Read(BinaryReader reader)
         {
             this.YOffset = reader.ReadInt16();
             this.XOffset = reader.ReadInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(YOffset);
+            writer.Write(XOffset);
         }
     }
 }

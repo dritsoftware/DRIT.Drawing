@@ -18,8 +18,9 @@ namespace DRIT.Drawing.Vector
             if (scene == null) return;
             if (target == null) return;
 
+            var state = new ReplayState();
             foreach (var cmd in scene.Commands)
-                cmd.Replay(target);
+                cmd.Replay(target, state);
         }
     }
 }

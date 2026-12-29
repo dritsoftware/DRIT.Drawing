@@ -5,19 +5,19 @@ namespace DRIT.Drawing.Geometry
     /// <summary>Represents an ordered pair of floating-point x- and y-coordinates.</summary>
     /// <remarks>
     /// A <see cref="PointF"/> represents a location in a two-dimensional coordinate system.
-    /// X and Y are public fields for performance reasons, matching the System.Drawing API.
+    /// X and Y are properties, matching the System.Drawing API.
     /// </remarks>
     public struct PointF : IEquatable<PointF>
     {
         /// <summary>
         /// Gets or sets the x-coordinate.
         /// </summary>
-        public float X;
+        public float X { get; set; }
 
         /// <summary>
         /// Gets or sets the y-coordinate.
         /// </summary>
-        public float Y;
+        public float Y { get; set; }
 
         /// <summary>
         /// Initializes a new <see cref="PointF"/> with the specified coordinates.

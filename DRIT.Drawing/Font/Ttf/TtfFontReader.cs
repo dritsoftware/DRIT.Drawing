@@ -119,12 +119,20 @@ namespace DRIT.Drawing.Font.Ttf
             TtfSvgTable? svg = ParseOptional(rawTables, "SVG ",
                 b => TtfSvgTable.Parse(b));
 
+            TtfColorTable? color = rawTables.TryGetValue("COLR", out byte[]? colrBytes) && rawTables.TryGetValue("CPAL", out byte[]? cpalBytes)
+                ? TtfColorTable.Parse(colrBytes!, cpalBytes!)
+                : null;
+
+            TtfSbixTable? sbix = rawTables.TryGetValue("sbix", out byte[]? sbixBytes)
+                ? TtfSbixTable.Parse(sbixBytes!, maxp.NumGlyphs)
+                : null;
+
             // ── Assemble and return ───────────────────────────────────────────
             var tables = new TtfTables(head, hhea, maxp, name, hmtx,
                                        os2, post, loca, glyf, cmap,
                                        kern, gdef, gsub, gpos,
                                        fvar, gvar, avar,
-                                       cbdt, svg);
+                                       cbdt, svg, color, sbix);
             return new TtfFont(tables);
         }
 

@@ -31,7 +31,11 @@ namespace DRIT.Drawing.Metafile.Wmf
                 var header = new RecordHeader();
                 header.Read(reader);
 
-                long expectedEndPosition = stream.Position + (header.RecordSize * 2) - 6;
+                // a record is at least its three header words; one that is shorter (the zero padding after the end record) or longer than the data ends the file
+                // (a size that does not move the position forward would be read for ever)
+                if (header.RecordSize < 3) break;
+                long expectedEndPosition = stream.Position + (header.RecordSize * 2L) - 6;
+                if (expectedEndPosition > stream.Length) break;
                 var record = CreateRecord(header, reader);
                 if (record == null)
                 {
@@ -107,6 +111,8 @@ namespace DRIT.Drawing.Metafile.Wmf
                 RecordType.META_ARC => new META_ARC(),
                 RecordType.META_CHORD => new META_CHORD(),
                 RecordType.META_BITBLT => new META_BITBLT(),
+                RecordType.META_DIBBITBLT => new META_DIBBITBLT(),
+                RecordType.META_DIBSTRETCHBLT => new META_DIBSTRETCHBLT(),
                 RecordType.META_EXTTEXTOUT => new META_EXTTEXTOUT(),
                 RecordType.META_SETDIBTODEV => new META_SETDIBTODEV(),
                 RecordType.META_STRETCHDIB => new META_STRETCHDIB(),

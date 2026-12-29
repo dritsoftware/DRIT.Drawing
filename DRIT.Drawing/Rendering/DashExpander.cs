@@ -17,7 +17,7 @@ namespace DRIT.Drawing.Rendering
                 return path.Clone();
 
             GraphicsPath flat = path.Clone();
-            flat.Flatten(null, flatness);
+            flat.FlattenExact(null, flatness);
             PointF[] points = flat.PathPoints;
             byte[] types = flat.PathTypes;
 

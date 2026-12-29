@@ -22,19 +22,20 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
 
         public override void Read(BinaryReader reader)
         {
-            YNumerator = reader.ReadInt16();
+            // the parameters are stored in the reverse order of the call: the denominator comes before the numerator
             YDenominator = reader.ReadInt16();
-            XNumerator = reader.ReadInt16();
+            YNumerator = reader.ReadInt16();
             XDenominator = reader.ReadInt16();
+            XNumerator = reader.ReadInt16();
         }
 
         public override void Write(BinaryWriter writer)
         {
             base.Write(writer);
-            writer.Write(YNumerator);
             writer.Write(YDenominator);
-            writer.Write(XNumerator);
+            writer.Write(YNumerator);
             writer.Write(XDenominator);
+            writer.Write(XNumerator);
         }
     }
 }

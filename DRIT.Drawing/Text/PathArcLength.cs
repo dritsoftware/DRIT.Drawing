@@ -42,7 +42,7 @@ namespace DRIT.Drawing.Text
                 return new PathArcLength(Array.Empty<Subpath>(), 0f);
 
             GraphicsPath flat = baseline.Clone();
-            flat.Flatten();
+            flat.FlattenExact(null, 0.25f);
 
             PointF[] pts = flat.PathPoints;
             byte[] types = flat.PathTypes;

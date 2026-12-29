@@ -7,8 +7,8 @@ namespace DRIT.Drawing.Colors
     /// </summary>
     internal static class KnownColorTable
     {
-        // Index 0 is unused; valid range is 1-174.
-        private static readonly uint[] s_colorTable = new uint[175]
+        // Index 0 is unused; valid range is 1-175.
+        private static readonly uint[] s_colorTable = new uint[176]
         {
             /* 0  unused            */ 0x00000000,
             /* 1  ActiveBorder      */ 0xFFD4D0C8,
@@ -185,12 +185,13 @@ namespace DRIT.Drawing.Colors
             /* 172 GradInactiveCap  */ 0xFFD7E4F2,
             /* 173 MenuBar          */ 0xFFF0F0F0,
             /* 174 MenuHighlight    */ 0xFF0078D7,
+            /* 175 RebeccaPurple   */ 0xFF663399,
         };
 
         public static uint ArgbFromKnownColor(KnownColor color)
         {
             int idx = (int)color;
-            if (idx < 1 || idx > 174)
+            if (idx < 1 || idx > 175)
                 return 0xFF000000;
             return s_colorTable[idx];
         }
