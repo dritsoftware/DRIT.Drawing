@@ -951,6 +951,9 @@ namespace DRIT.Drawing.Imaging
                 _dpiY = _dpiY,
                 _properties = CopyOf(_properties),
             };
+            // the palette of an indexed bitmap is part of what its pixels mean
+            if (PixelFormat is PixelFormat.Format8bppIndexed or PixelFormat.Format4bppIndexed or PixelFormat.Format1bppIndexed)
+                copy.Palette = Palette;
             copy._metadata = _metadata?.CloneFor(copy);
             copy._decodeWarnings = _decodeWarnings == null ? null : new List<string>(_decodeWarnings);
             if (_frames != null && _animator != null)

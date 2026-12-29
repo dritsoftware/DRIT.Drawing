@@ -21,8 +21,12 @@ namespace DRIT.Drawing.Vector.Svg
         private int _gradientCounter;
         private int _patternCounter;
         private int _clipCounter;
+        private int _maskCounter;
 
         public IReadOnlyList<SvgDef> Defs => _defs;
+
+        /// <summary>A new id for a <c>&lt;mask&gt;</c>: unique in the document, whichever drawing context writes it (a pattern's scene is written by a context of its own).</summary>
+        public string NextMaskId() => "mask" + (++_maskCounter);
 
         /// <summary>
         /// Registers a brush and returns the id to reference it (via

@@ -2475,13 +2475,14 @@ namespace DRIT.Drawing
             float width = Math.Max(layoutRect.Width, 1e5f);
             for (int i = 0; i < s.Length; i++)
             {
+                // a character above U+FFFF is two entries of the advances (their sum is its advance) and is one glyph
+                int length = char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? 2 : 1;
                 if (!char.IsWhiteSpace(s[i]))
-                {
-                    int length = char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? 2 : 1;
                     DrawStringCore(s.Substring(i, length), font, brush, new RectangleF(x, layoutRect.Y, width, layoutRect.Height), single);
-                }
 
-                x += advances[i];
+                for (int unit = 0; unit < length; unit++)
+                    x += advances[i + unit];
+                i += length - 1;
             }
         }
 

@@ -37,22 +37,23 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
 
         public override void Read(BinaryReader reader)
         {
+            // RecordSize == (RecordFunction >> 8) + 3 says that the record has no bitmap (MS-WMF 2.3.1.2); that form has a reserved
+            // word between XSrc and Height.
+            bool noBitmap = Header.RecordSize == ((int)Header.RecordFunction >> 8) + 3;
             long end = ParametersEnd(reader);
             RasterOperation = (TernaryRasterOperation)reader.ReadUInt32();
             YSrc = reader.ReadInt16();
             XSrc = reader.ReadInt16();
+            if (noBitmap)
+                Reserved = reader.ReadUInt16();
             Height = reader.ReadInt16();
             Width = reader.ReadInt16();
             YDest = reader.ReadInt16();
             XDest = reader.ReadInt16();
-            if (end - reader.BaseStream.Position >= 12)
+            if (!noBitmap && end - reader.BaseStream.Position >= 12)
             {
                 Target = new DeviceIndependentBitmap();
                 Target.Read(reader);
-            }
-            else if (end - reader.BaseStream.Position >= 2)
-            {
-                Reserved = reader.ReadUInt16();
             }
         }
 
@@ -61,18 +62,14 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
             writer.Write((uint)RasterOperation);
             writer.Write(YSrc);
             writer.Write(XSrc);
+            if (Target == null)
+                writer.Write(Reserved);
             writer.Write(Height);
             writer.Write(Width);
             writer.Write(YDest);
             writer.Write(XDest);
             if (Target != null)
-            {
                 Target.Write(writer);
-            }
-            else
-            {
-                writer.Write(Reserved);
-            }
         }
     }
 }

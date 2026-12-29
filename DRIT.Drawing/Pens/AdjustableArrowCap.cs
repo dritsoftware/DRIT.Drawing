@@ -50,7 +50,8 @@ namespace DRIT.Drawing.Pens
         /// </summary>
         /// <returns>A new <see cref="AdjustableArrowCap"/> with the same properties.</returns>
         public override CustomLineCap Clone()
-            => new AdjustableArrowCap(Width, Height, Filled)
+        {
+            var clone = new AdjustableArrowCap(Width, Height, Filled)
             {
                 MiddleInset = MiddleInset,
                 BaseCap     = BaseCap,
@@ -58,5 +59,9 @@ namespace DRIT.Drawing.Pens
                 StrokeJoin  = StrokeJoin,
                 WidthScale  = WidthScale,
             };
+            GetStrokeCaps(out LineCap startCap, out LineCap endCap);
+            clone.SetStrokeCaps(startCap, endCap);
+            return clone;
+        }
     }
 }
