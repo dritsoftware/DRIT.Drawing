@@ -47,8 +47,9 @@ namespace DRIT.Drawing.Tests
             using var format = StringFormat.GenericTypographic;
 
             Assert.IsTrue((format.FormatFlags & StringFormatFlags.FitBlackBox) != 0);
-            Assert.IsTrue((format.FormatFlags & StringFormatFlags.MeasureTrailingSpaces) != 0);
+            Assert.IsTrue((format.FormatFlags & StringFormatFlags.LineLimit) != 0, "System.Drawing: FitBlackBox | LineLimit | NoClip (24580)");
             Assert.IsTrue((format.FormatFlags & StringFormatFlags.NoClip) != 0);
+            Assert.AreEqual(24580, (int)format.FormatFlags);
         }
 
         [TestMethod]

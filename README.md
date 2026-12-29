@@ -1,11 +1,13 @@
 # DRIT.Drawing
 
-A pure-managed .NET 2D graphics library with the same API surface as `System.Drawing.Common`, using an integrated font engine for all text measurement and glyph rendering — with no native dependencies and no third-party NuGet packages.
+A pure-managed .NET 2D graphics library with the same API surface as `System.Drawing.Common`, using an integrated font engine for all text measurement and glyph rendering — with no native libraries of its own and no third-party NuGet packages.
+
+> Installing from NuGet? Browse the [DRIT.Drawing examples](https://www.dritsoftware.com/docs/netdrawing/examples/) for runnable image, drawing, text, vector, and conversion examples.
 
 DRIT.Drawing is built around a **vector domain model**: any drawing performed through a `Graphics` surface can be captured as true vector output (SVG, EMF/WMF), not just rasterized to a bitmap. The same `Graphics` API produces raster, vector, or metafile output unchanged.
 
 [![.NET](https://img.shields.io/badge/.NET-netstandard2.0-blue.svg)](https://dotnet.microsoft.com/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/dritsoftware/DRIT.Drawing/blob/main/LICENSE)
 
 ---
 
@@ -43,7 +45,7 @@ Key positioning:
 - **Vector-first architecture.** A format-agnostic `VectorScene` sits between every producer (`Graphics` recording, EMF/WMF playback, SVG parsing) and every consumer (rasterizer, SVG writer, EMF writer). Any `Graphics` drawing can be emitted as true vector SVG or recorded as EMF/WMF.
 - **Deep format fidelity.** Full in-house WMF/EMF/EMF+ metafile engine; managed PNG/BMP/GIF/TIFF/ICO codecs; a hand-written JPEG codec (baseline, progressive, encoder) with no external JPEG dependency.
 - **First-class text.** Integrated TrueType/OpenType/CFF/Type1/WOFF/WOFF2 font engine, full Unicode Bidirectional Algorithm (UAX #9), automatic font fallback, rich text runs, and text-on-path.
-- **Zero external dependencies.** No NuGet packages, no native libraries, no `System.Drawing.Common` installation required.
+- **Zero external dependencies.** No NuGet packages, no native libraries of its own, no `System.Drawing.Common` installation required. Deflate and inflate (PNG, TIFF, WOFF, SVG fonts) are written in managed code, so a PNG has the same bytes on every .NET version. The one thing taken from the framework is Brotli, for WOFF2 fonts on .NET 6 and later.
 
 ## Features
 
@@ -65,6 +67,7 @@ Key positioning:
 | **Brush** | Fill styles: `SolidBrush`, `HatchBrush`, `LinearGradientBrush`, `PathGradientBrush`, `TextureBrush` |
 | **GraphicsPath** | Vector paths with lines, Bézier curves, arcs, ellipses |
 | **Region** | Constructive solid geometry (CSG) for clipping |
+| **Layers** | `Graphics.BeginLayer(LayerOptions)` / `EndLayer()`: group opacity and opacity masks (a brush's alpha scales everything drawn in the layer as one object); recorded in `VectorScene`, written to SVG as `<g opacity mask>`, rasterized into one image in EMF |
 
 ### Image Support
 
@@ -74,8 +77,9 @@ Key positioning:
 | **PNG** | ✅ Managed codec with zlib compression |
 | **APNG** | ✅ Animated PNG — read/write, multi-frame, dispose/blend ops |
 | **GIF** | ✅ LZW compression, animation support |
-| **TIFF** | ✅ Basic uncompressed RGB/RGBA read/write |
-| **ICO** | ✅ Multi-size icon support |
+| **TIFF** | ✅ Reads every page (`FrameDimension.Page`), BigTIFF, strips or tiles: none, CCITT Group 3/4 and modified Huffman, LZW, JPEG, old-style JPEG, Deflate, PackBits, LogLuv, ThunderScan; bilevel, grey, RGB(A), palette, CMYK, YCbCr; unsigned, signed and floating-point samples. Writes compressed (LZW, Deflate, PackBits, CCITT, JPEG), tiled, 16-bit and multi-page files |
+| **ICO** | ✅ Read: PNG and bitmap entries, the largest entry is used. Write: `Icon.Save` writes one image (a PNG inside an ICO); `Image.Save` with `ImageFormat.Icon` is not supported |
+| **JPEG XR** | ✅ Read only (`.jxr`, `.wdp`, `.hdp`): lossless and lossy, tiles, 4:4:4, 4:2:2, 4:2:0, grey, CMYK, 8 to 32 bit and float samples, alpha; every sample is shown with 8 bits |
 | **JPEG** | ✅ Native decoder/encoder (SOF0/SOF1/SOF2) — no external JPEG dependency |
 | **SVG** | ✅ Read/write — true vector, not embedded raster |
 | **WMF/EMF/EMF+** | ✅ Read/write — playback and recording |
@@ -104,6 +108,7 @@ Key positioning:
 | **SVG Reader** | SVG → `VectorScene` (streaming `XmlReader`-based, tolerant) |
 | **EMF/WMF Bridge** | Bidirectional transcoding between `VectorScene` and metafile records |
 | **EMF/WMF Recording** | Capture any `Graphics` drawing as EMF/WMF (previously playback-only) |
+| **Layers in vector output** | `BeginLayerCommand`/`EndLayerCommand` in the scene; SVG gets `<g opacity>` and `<mask>` (and reads them back); EMF, which has no group opacity or mask, gets the layer as one rasterized image (150 dpi, alpha kept through `EMR_ALPHABLEND`) |
 
 ### Advanced Features
 
@@ -124,8 +129,9 @@ Key positioning:
 | **APNG** | ✅ | ✅ | Animated PNG (Mozilla APNG 1.0) |
 | **JPEG** | ✅ | ✅ | Baseline (SOF0/SOF1) + Progressive (SOF2) |
 | **GIF** | ✅ | ✅ | GIF87a/GIF89a (managed LZW, animation) |
-| **TIFF** | ✅ | ✅ | Uncompressed RGB/RGBA; compressed and non-RGB layouts are not supported |
-| **ICO** | ✅ | ✅ | Multi-size icon/cursor |
+| **TIFF** | ✅ | ✅ | Read: all pages (`SelectActiveFrame(FrameDimension.Page, i)`), classic TIFF and BigTIFF, both byte orders; compression none, CCITT modified Huffman, Group 3 (1-D, 2-D), Group 4, LZW (also pre-6.0), JPEG, old-style JPEG (baseline), Deflate, PackBits, SGILog/SGILog24 (LogL, LogLuv), ThunderScan; bilevel, grey, RGB/RGBA, palette (up to 16-bit indices), CMYK, YCbCr; unsigned, signed, floating-point and 64-bit samples (deeper than 8 bits shown by their high 8 bits); strips or tiles, contiguous or planar, horizontal and floating-point predictors. Not read (NotSupportedException): Zstandard and WebP compression, CIE Lab and other rare photometric interpretations. Write: RGB/RGBA, grey, bilevel and palette; none (default), LZW, Deflate, PackBits, CCITT (bilevel) and JPEG (8-bit RGB) compression; tiles; 16 bits per sample; several pages. No CMYK, big-endian or BigTIFF output |
+| **ICO** | ✅ | ❌ | Read: PNG and bitmap entries; a file with several sizes loads as its largest entry. `Icon.Save` writes a single-image ICO. Cursors are read |
+| **JPEG XR** | ✅ | ❌ | ITU-T T.832 (HD Photo): lossless and lossy, overlap modes, tiles, 4:4:4/4:2:2/4:2:0, grey, CMYK, 8/16/32-bit, fixed-point and float samples, packed 565/555/10-bit, alpha as a second codestream or interleaved. Samples are shown with 8 bits; the orientation is reported, not applied; pre-standard HD Photo files (sub version 0) are not read |
 | **SVG** | ✅ | ✅ | SVG 1.1 (write) / SVG 1.1 + selective SVG 2 (read) |
 | **WMF** | ✅ | ✅ | Windows Metafile ([MS-WMF]) |
 | **EMF** | ✅ | ✅ | Enhanced Metafile ([MS-EMF]) |
@@ -139,7 +145,7 @@ DRIT.Drawing is implemented in pure managed C# and targets **`netstandard2.0`**,
 - .NET Core / .NET 5+ (via netstandard2.0)
 - Windows, Linux, and macOS
 
-It has **no external dependencies** — no NuGet packages, no native libraries, and no `System.Drawing.Common` installation required.
+It has **no external dependencies** — no NuGet packages, no native libraries of its own, and no `System.Drawing.Common` installation required. Deflate and inflate (PNG, TIFF, WOFF, gzip-compressed SVG fonts) are managed code, so a compressed PNG has the same bytes on every .NET version; only WOFF2 uses a framework class (`BrotliStream`, .NET 6 and later).
 
 ---
 
@@ -331,7 +337,8 @@ DRIT.Drawing/
 ├── Vector/         # VectorScene + DrawingCommand hierarchy (vector domain model)
 │   ├── Commands/   # DrawPath/FillPath/DrawImage/DrawString/transform/clip/state
 │   ├── Svg/        # SvgReader, SvgWriter, brush/pen/path/transform/clip/text/image
-│   └── Emf/        # EmfDrawingContext, WmfDrawingContext, EmfRecordMapper
+│   ├── Emf/        # EmfDrawingContext, EmfRecordMapper, LayerRasterizer
+│   └── Wmf/        # WmfBuilder, WmfDrawingContext, WmfRegionScanner (a scene written as a placeable WMF)
 ├── Metafile/       # In-house WMF/EMF/EMF+ parser + writer
 ├── Font/           # Integrated font engine (TTF/OTF/CFF/Type1/WOFF/WOFF2)
 └── Printing/       # PrintDocument, PageSettings, PrinterSettings
@@ -370,7 +377,7 @@ Text rendering uses the integrated font engine (source-level, no external depend
 EMF/WMF/EMF+ playback and recording uses the in-house metafile engine for:
 - Record parsing (`MetafileReader`) and writing (`MetafileWriter`)
 - GDI command translation to `Graphics`/`IDrawingContext` calls (`EmfPlayer`, `WmfPlayer`)
-- Bidirectional bridging to the `VectorScene` (`EmfDrawingContext`, `WmfDrawingContext`)
+- Bidirectional bridging to the `VectorScene` (`EmfDrawingContext` for EMF, `WmfDrawingContext` for WMF: `SvgImage.Save(path, ImageFormat.Wmf)`)
 
 ## Building
 
@@ -383,4 +390,4 @@ Requires the .NET 8.0 SDK or later for tests. The library targets `netstandard2.
 
 ## License
 
-DRIT.Drawing is licensed under the [MIT License](LICENSE).
+DRIT.Drawing is licensed under the [MIT License](https://github.com/dritsoftware/DRIT.Drawing/blob/main/LICENSE).

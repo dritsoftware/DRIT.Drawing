@@ -59,16 +59,19 @@ namespace DRIT.Drawing.Tests.Text
         }
 
         [TestMethod]
-        public void BuildPath_FamilyWithoutFontFace_EmptyResult()
+        public void BuildPath_FamilyThatIsNotInstalled_UsesTheGenericSansSerifStandIn()
         {
-            // A family that is neither installed nor generic has no IFont, so there are no outlines.
+            // A family that is not installed is drawn with the generic sans-serif family, as GDI+ does; without any installed font there are no outlines.
             using var fam = new FontFamily("No Such Family 7f3a91");
             using var font = new DRIT.Drawing.Text.Font(fam, 12f, FontStyle.Regular, GraphicsUnit.Point);
             var baseline = new GraphicsPath();
             baseline.AddLine(0f, 0f, 500f, 0f);
 
             var result = TextOnPathLayout.BuildPath("ABC", font, baseline, null, null, 96f, 96f);
-            Assert.AreEqual(0, result.PointCount);
+            if (GenericFontResolver.Resolve(GenericFontFamilies.SansSerif) == null)
+                Assert.AreEqual(0, result.PointCount);
+            else
+                Assert.IsTrue(result.PointCount > 0);
         }
 
         [TestMethod]

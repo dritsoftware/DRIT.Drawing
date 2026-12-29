@@ -9,7 +9,7 @@ using DRIT.Drawing.Imaging;
 
 namespace DRIT.Drawing.Rendering
 {
-    internal static class Rasterizer
+    internal static partial class Rasterizer
     {
         public static void FillPath(
             Bitmap target,
@@ -67,6 +67,52 @@ namespace DRIT.Drawing.Rendering
             // transform is applied: a scaled transform then scales the pen with the geometry. The flatness
             // and the one-pixel minimum width are device quantities and are converted to world units.
             float maxScale = MaxScale(transform);
+
+            // An inset pen strokes the inside of closed figures: move them inwards by half the width and stroke centred.
+            GraphicsPath? insetPath = null;
+            Pens.Pen? centred = null;
+            // A pen that GDI+ draws as a one-pixel line (aliased, at most 1.5 pixels wide) is drawn centred whatever its alignment.
+            bool thinAliased = smoothingMode != SmoothingMode.AntiAlias && smoothingMode != SmoothingMode.HighQuality
+                && pen.Width * maxScale <= ThinLineRasterizer.MaxThinWidth;
+            if (InsetStroke.Applies(pen) && !thinAliased)
+            {
+                insetPath = InsetStroke.Offset(path, pen.Width);
+                centred = pen.Clone();
+                centred.Alignment = PenAlignment.Center;
+                path = insetPath;
+                pen = centred;
+            }
+
+            try
+            {
+                DrawPathCentred(target, path, pen, transform, clip, smoothingMode, compositingMode, interpolationMode, maxScale);
+            }
+            finally
+            {
+                insetPath?.Dispose();
+                centred?.Dispose();
+            }
+        }
+
+        private static void DrawPathCentred(
+            Bitmap target,
+            GraphicsPath path,
+            Pens.Pen pen,
+            Matrix? transform,
+            Rectangle? clip,
+            SmoothingMode smoothingMode,
+            CompositingMode compositingMode,
+            InterpolationMode interpolationMode,
+            float maxScale)
+        {
+            // Without antialiasing GDI+ draws a pen up to 1.5 device pixels wide as a one-pixel line, not as a polygon.
+            bool aliased = smoothingMode != SmoothingMode.AntiAlias && smoothingMode != SmoothingMode.HighQuality;
+            if (aliased && ThinLineRasterizer.Applies(pen, maxScale))
+            {
+                ThinLineRasterizer.Draw(target, path, pen, transform, clip, compositingMode, interpolationMode);
+                return;
+            }
+
             GraphicsPath widened = StrokeExpander.Expand(path, pen, null, 0.25f / maxScale, 0.5f / maxScale);
             FillPath(target, widened, pen.Brush, transform, FillMode.Winding, clip, smoothingMode, compositingMode, interpolationMode);
         }
@@ -89,8 +135,12 @@ namespace DRIT.Drawing.Rendering
         /// texture brush whose transform also applies <paramref name="toDevice"/>, or the brush itself
         /// when nothing has to change. A returned copy must be disposed by the caller.
         /// </summary>
-        private static Brush BrushInDeviceSpace(Brush brush, Matrix? toDevice)
+        internal static Brush BrushInDeviceSpace(Brush brush, Matrix? toDevice)
         {
+            // a brush that holds a scene is drawn at the resolution of the surface
+            if (brush is TextureBrush sceneBrush && sceneBrush.Scene != null)
+                return sceneBrush.ToDeviceBrush(toDevice);
+
             if (toDevice == null || toDevice.IsIdentity)
                 return brush;
 
@@ -98,12 +148,14 @@ namespace DRIT.Drawing.Rendering
             {
                 case LinearGradientBrush _:
                 case PathGradientBrush _:
+                case RadialGradientBrush _:
                 case TextureBrush _:
                     Brush copy = brush.Clone();
                     switch (copy)
                     {
                         case LinearGradientBrush linear: linear.MultiplyTransform(toDevice, MatrixOrder.Append); break;
                         case PathGradientBrush radial: radial.MultiplyTransform(toDevice, MatrixOrder.Append); break;
+                        case RadialGradientBrush ellipse: ellipse.MultiplyTransform(toDevice, MatrixOrder.Append); break;
                         case TextureBrush texture: texture.MultiplyTransform(toDevice, MatrixOrder.Append); break;
                     }
                     return copy;
@@ -114,6 +166,9 @@ namespace DRIT.Drawing.Rendering
 
         private static int ClampToInt(double value, int minimum, int maximum)
             => (int)Math.Max(minimum, Math.Min(maximum, value));
+
+        /// <summary>The number of coverage samples of an anti-aliased pixel across and down; GDI+ takes 8 by 4, so a pixel has 33 levels of coverage.</summary>
+        internal const int SamplesAcross = 8, SamplesDown = 4;
 
         private static void FillPathAntialiased(
             Bitmap target,
@@ -130,7 +185,6 @@ namespace DRIT.Drawing.Rendering
             // Any other brush samples by bitmap position and keeps the whole bitmap.
             Rectangle clipRect = ClipToBounds(clip, target.Width, target.Height);
             Rectangle area = new Rectangle(0, 0, target.Width, target.Height);
-            Rectangle? hiClip = null;
             if (brush is SolidBrush && compositingMode == CompositingMode.SourceOver)
             {
                 RectangleF bounds = path.GetBounds(transform);
@@ -149,60 +203,76 @@ namespace DRIT.Drawing.Rendering
                 clipRect = new Rectangle(left, top, right - left, bottom - top);
                 area = clipRect;
             }
-            else if (clip.HasValue)
-            {
-                hiClip = new Rectangle(clip.Value.X * 2, clip.Value.Y * 2, clip.Value.Width * 2, clip.Value.Height * 2);
-            }
 
-            // The high-resolution bitmap covers `area` at twice the size.
-            using var hi = new Bitmap(area.Width * 2, area.Height * 2, PixelFormat.Format32bppArgb);
+            if (clipRect.Width <= 0 || clipRect.Height <= 0)
+                return;
+
+            // The coverage of a pixel is the number of 8 by 4 sample points inside the shape, as in GDI+. A sample is inside when the
+            // shape covers it from its left edge (included) to its right edge (excluded), likewise from the top. The path goes to a grid
+            // where the samples are the whole numbers: the world transform first, then the scaling, then the shift to the area. (The
+            // scanline walk reads an edge half a unit below the whole number, hence the added 0.5.)
             GraphicsPath hiPath = path.Clone();
+            var toSamples = transform != null ? transform.Clone() : new Matrix();
+            toSamples.Scale(SamplesAcross, SamplesDown, MatrixOrder.Append);
+            toSamples.Translate(-area.X * (float)SamplesAcross, -area.Y * (float)SamplesDown + 0.5f, MatrixOrder.Append);
+            hiPath.Transform(toSamples);
 
-            var aaTransform = new Matrix(2f, 0f, 0f, 2f, 0f, 0f);
-            if (transform != null)
-                aaTransform.Multiply(transform, MatrixOrder.Append);
-            aaTransform.Translate(-area.X * 2f, -area.Y * 2f, MatrixOrder.Append);
-            hiPath.Transform(aaTransform);
-
-            Brush hiBrush = BrushInDeviceSpace(brush, aaTransform);
+            Brush deviceBrush = BrushInDeviceSpace(brush, transform);
             try
             {
-                FillPathCore(hi, hiPath, hiBrush, fillMode, hiClip, CompositingMode.SourceOver, interpolationMode);
+                List<EdgeSeed> seeds = EdgeBuilder.Build(hiPath, 0.25f);
+                var counts = new int[clipRect.Width];
+                int row = clipRect.Y;
+
+                void Flush(int upTo)
+                {
+                    for (; row < upTo; row++)
+                    {
+                        for (int i = 0; i < counts.Length; i++)
+                        {
+                            int count = counts[i];
+                            if (count == 0)
+                            {
+                                // nothing of the shape is here; a mode that copies (not blends) still writes the transparent pixel
+                                if (compositingMode != CompositingMode.SourceOver)
+                                    PixelCompositor.BlendPixel(target, clipRect.X + i, row, Color.FromArgb(0, 0, 0, 0), compositingMode);
+                                continue;
+                            }
+
+                            counts[i] = 0;
+                            Color src = BrushSampler.Sample(deviceBrush, clipRect.X + i + 0.5f, row + 0.5f, interpolationMode);
+                            int alpha = (src.A * count + SamplesAcross * SamplesDown / 2) / (SamplesAcross * SamplesDown);
+                            PixelCompositor.BlendPixel(target, clipRect.X + i, row, Color.FromArgb(alpha, src.R, src.G, src.B), compositingMode);
+                        }
+                    }
+                }
+
+                var samples = new Rectangle(
+                    (clipRect.X - area.X) * SamplesAcross, (clipRect.Y - area.Y) * SamplesDown,
+                    clipRect.Width * SamplesAcross, clipRect.Height * SamplesDown);
+                ScanSpans(seeds, fillMode, samples, (hy, spans) =>
+                {
+                    int deviceRow = area.Y + (hy / SamplesDown);
+                    if (deviceRow > row) Flush(deviceRow);
+                    var list = spans.Spans;
+                    for (int s = 0; s < list.Count; s++)
+                    {
+                        // the samples of the span, counted for each pixel they fall in
+                        int first = list[s].X0 - samples.X, last = list[s].X1 - samples.X;
+                        for (int p = first / SamplesAcross; p <= last / SamplesAcross; p++)
+                        {
+                            int from = Math.Max(first, p * SamplesAcross), to = Math.Min(last, p * SamplesAcross + SamplesAcross - 1);
+                            counts[p] += to - from + 1;
+                        }
+                    }
+                });
+                Flush(clipRect.Bottom);
             }
             finally
             {
-                if (!ReferenceEquals(hiBrush, brush))
-                    hiBrush.Dispose();
-            }
-
-            for (int y = clipRect.Y; y < clipRect.Bottom; y++)
-            {
-                for (int x = clipRect.X; x < clipRect.Right; x++)
-                {
-                    int hx = (x - area.X) * 2;
-                    int hy = (y - area.Y) * 2;
-                    Color c00 = hi.GetPixel(hx, hy);
-                    Color c10 = hi.GetPixel(hx + 1, hy);
-                    Color c01 = hi.GetPixel(hx, hy + 1);
-                    Color c11 = hi.GetPixel(hx + 1, hy + 1);
-
-                    // The colour is the average of the covered samples, weighted by their alpha: a transparent
-                    // sample has no colour, and counting it as black would darken every edge of a shape.
-                    int alphaSum = c00.A + c10.A + c01.A + c11.A;
-                    if (alphaSum == 0)
-                    {
-                        PixelCompositor.BlendPixel(target, x, y, Color.FromArgb(0, 0, 0, 0), compositingMode);
-                        continue;
-                    }
-
-                    Color avg = Color.FromArgb(
-                        (alphaSum + 2) / 4,
-                        (c00.R * c00.A + c10.R * c10.A + c01.R * c01.A + c11.R * c11.A + alphaSum / 2) / alphaSum,
-                        (c00.G * c00.A + c10.G * c10.A + c01.G * c01.A + c11.G * c11.A + alphaSum / 2) / alphaSum,
-                        (c00.B * c00.A + c10.B * c10.A + c01.B * c01.A + c11.B * c11.A + alphaSum / 2) / alphaSum);
-
-                    PixelCompositor.BlendPixel(target, x, y, avg, compositingMode);
-                }
+                hiPath.Dispose();
+                if (!ReferenceEquals(deviceBrush, brush))
+                    deviceBrush.Dispose();
             }
         }
 
@@ -216,6 +286,20 @@ namespace DRIT.Drawing.Rendering
             InterpolationMode interpolationMode)
         {
             List<EdgeSeed> seeds = EdgeBuilder.Build(path, 0.25f);
+            if (seeds.Count == 0)
+                return;
+
+            Rectangle clipRect = ClipToBounds(clip, target.Width, target.Height);
+            ScanSpans(seeds, fillMode, clipRect, (y, spans) => DrawSpans(target, y, spans, brush, compositingMode, interpolationMode));
+        }
+
+        /// <summary>
+        /// Walks the edges of a shape scanline by scanline inside <paramref name="clipRect"/> and gives each scanline its spans of
+        /// covered samples: the sample (x, y) is covered from the left edge of a span to just before its right edge, and an edge is read
+        /// at the middle of the scanline.
+        /// </summary>
+        private static void ScanSpans(List<EdgeSeed> seeds, FillMode fillMode, Rectangle clipRect, Action<int, ScanlineBuffer> emit)
+        {
             if (seeds.Count == 0)
                 return;
 
@@ -237,7 +321,6 @@ namespace DRIT.Drawing.Rendering
                 if (seed.Edge.YMaxExclusive > maxYEx) maxYEx = seed.Edge.YMaxExclusive;
             }
 
-            Rectangle clipRect = ClipToBounds(clip, target.Width, target.Height);
             minY = Math.Max(minY, clipRect.Y);
             maxYEx = Math.Min(maxYEx, clipRect.Bottom);
 
@@ -295,7 +378,7 @@ namespace DRIT.Drawing.Rendering
                     }
                 }
 
-                DrawSpans(target, y, spans, brush, compositingMode, interpolationMode);
+                emit(y, spans);
 
                 for (int i = 0; i < active.Count; i++)
                 {

@@ -12,13 +12,16 @@ namespace DRIT.Drawing.Rendering
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (pen == null) throw new ArgumentNullException(nameof(pen));
 
+            if (pen.IsCompound)
+                return ExpandCompound(source, pen, transform, flatness, minHalfWidth);
+
             bool dashed = IsDashed(pen);
             var originalEndpoints = GetOpenEndpoints(source, transform, flatness);
             GraphicsPath effective = DashExpander.Expand(source, pen, flatness);
             if (transform != null)
                 effective.Transform(transform);
 
-            effective.Flatten(null, flatness);
+            effective.FlattenExact(null, flatness);
 
             PointF[] points = effective.PathPoints;
             byte[] types = effective.PathTypes;
@@ -29,6 +32,9 @@ namespace DRIT.Drawing.Rendering
             int subpathStart = -1;
             bool subpathClosed = false;
             PointF? lastDir = null;
+            PointF? firstDir = null;
+            LineJoin join = pen.LineJoin;
+            float miterLimit = Math.Max(1f, pen.MiterLimit);
 
             for (int i = 0; i < points.Length; i++)
             {
@@ -38,6 +44,7 @@ namespace DRIT.Drawing.Rendering
                     subpathStart = i;
                     subpathClosed = IsSubpathClosed(types, i);
                     lastDir = null;
+                    firstDir = null;
                     continue;
                 }
 
@@ -47,6 +54,12 @@ namespace DRIT.Drawing.Rendering
                 float length = (float)Math.Sqrt(dir.X * dir.X + dir.Y * dir.Y);
                 if (length < 1e-6f)
                     continue;
+
+                // the join where this segment meets the one before it (a stroke is a rectangle per segment: without joins the outer side of every corner is notched)
+                if (lastDir != null)
+                    LineJoinRenderer.AddJoin(outline, a, lastDir.Value, dir, join, miterLimit, halfWidth);
+                if (firstDir == null)
+                    firstDir = dir;
 
                 lastDir = dir;
                 bool closes = (types[i] & (byte)PathPointType.CloseSubpath) != 0;
@@ -85,7 +98,17 @@ namespace DRIT.Drawing.Rendering
                     PointF c = points[subpathStart];
                     PointF closeDir = new PointF(c.X - b.X, c.Y - b.Y);
                     if (Math.Abs(closeDir.X) > 1e-6f || Math.Abs(closeDir.Y) > 1e-6f)
+                    {
                         AddSegmentQuad(outline, b, c, halfWidth);
+                        LineJoinRenderer.AddJoin(outline, b, dir, closeDir, join, miterLimit, halfWidth);
+                        if (firstDir != null)
+                            LineJoinRenderer.AddJoin(outline, c, closeDir, firstDir.Value, join, miterLimit, halfWidth);
+                    }
+                    else if (firstDir != null)
+                    {
+                        // the figure ends on its start point: the last segment meets the first one there
+                        LineJoinRenderer.AddJoin(outline, b, dir, firstDir.Value, join, miterLimit, halfWidth);
+                    }
                 }
 
                 if (isFirstSegment && !subpathClosed)
@@ -103,6 +126,35 @@ namespace DRIT.Drawing.Rendering
                     else
                         LineCapRenderer.AddCap(outline, b, lastDir.Value, halfWidth, ToLineCap(pen.DashCap));
                 }
+            }
+
+            return outline;
+        }
+
+        // A compound pen is one stroke for every pair of its array: the path moved to the middle of the pair, drawn with the width of the pair. The strokes overlap nowhere
+        // but may touch, and the outline is filled with the winding rule, so they are simply added up.
+        private static GraphicsPath ExpandCompound(GraphicsPath source, Pens.Pen pen, Matrix? transform, float flatness, float minHalfWidth)
+        {
+            using GraphicsPath flat = (GraphicsPath)source.Clone();
+            if (transform != null) flat.Transform(transform);
+            flat.FlattenExact(null, flatness);
+
+            float[] array = pen.CompoundArray;
+            float width = Math.Max(minHalfWidth * 2f, pen.Width);
+            var outline = new GraphicsPath(FillMode.Winding);
+            using Pens.Pen line = pen.WithoutCompound();
+            // the join of the pen is already part of the moved centre line, so each stripe is stroked with plain mitres
+            line.LineJoin = LineJoin.Miter;
+            line.MiterLimit = 10f;
+            for (int i = 0; i + 1 < array.Length; i += 2)
+            {
+                float from = array[i], to = array[i + 1];
+                if (to <= from) continue;
+
+                line.Width = (to - from) * width;
+                using GraphicsPath moved = PathOffset.Offset(flat, (0.5f - (from + to) / 2f) * width, pen.LineJoin, pen.MiterLimit);
+                using GraphicsPath stroke = Expand(moved, line, null, flatness, minHalfWidth);
+                outline.AppendPath(stroke, false);
             }
 
             return outline;
@@ -130,7 +182,7 @@ namespace DRIT.Drawing.Rendering
             using GraphicsPath flattened = (GraphicsPath)source.Clone();
             if (transform != null)
                 flattened.Transform(transform);
-            flattened.Flatten(null, flatness);
+            flattened.FlattenExact(null, flatness);
             PointF[] points = flattened.PathPoints;
             byte[] types = flattened.PathTypes;
             var result = new List<(PointF Start, PointF End)>();
@@ -189,7 +241,7 @@ namespace DRIT.Drawing.Rendering
             PointF p1 = new PointF(a.X - nx, a.Y - ny);
             PointF p2 = new PointF(b.X - nx, b.Y - ny);
             PointF p3 = new PointF(b.X + nx, b.Y + ny);
-            path.AddPolygon(new[] { p0, p1, p2, p3 });
+            path.AddPolygonCore(new[] { p0, p1, p2, p3 });
         }
     }
 }

@@ -154,6 +154,43 @@ internal static class BrushesExamples
     #endregion
 
     /// <summary>
+    /// Records a small drawing once and uses it as a tile: at its own size, and scaled up to three times its size, where it stays sharp because the scene is drawn at the size it is used at.
+    /// </summary>
+    /// <param name="c">The output context that determines where generated files are written.</param>
+    #region SceneBrushes
+    internal static void SceneBrushes(ExampleContext c)
+    {
+        using var tile = new SvgImage(40, 40);
+        using (var t = tile.CreateGraphics())
+        {
+            t.SmoothingMode = SmoothingMode.AntiAlias;
+            using var paper = new SolidBrush(Color.FromArgb(255, 255, 248, 225));
+            using var petals = new SolidBrush(Color.Orange);
+            using var white = new SolidBrush(Color.White);
+            using var centre = new SolidBrush(Color.SaddleBrown);
+            t.FillRectangle(paper, 0, 0, 40, 40);
+            t.FillEllipse(petals, 6, 6, 28, 28);
+            t.FillEllipse(white, 14, 14, 12, 12);
+            t.FillEllipse(centre, 18, 18, 4, 4);
+        }
+
+        using var bitmap = ExampleSupport.NewCanvas(720, 360, Color.White);
+        using var g = Graphics.FromImage(bitmap);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        using var small = TextureBrush.FromScene(tile);
+        small.TranslateTransform(30, 40);
+        g.FillRectangle(small, 30, 40, 320, 280);
+
+        using var large = TextureBrush.FromScene(tile);
+        large.TranslateTransform(380, 40);
+        large.ScaleTransform(3, 3);
+        g.FillEllipse(large, 380, 40, 310, 280);
+        ExampleSupport.Save(bitmap, c, "SceneBrushes-scene-brush.png", ImageFormat.Png);
+    }
+    #endregion
+
+    /// <summary>
     /// Reuses a pen and brush across multiple drawing operations while keeping ownership and disposal explicit.
     /// </summary>
     /// <param name="c">The output context that determines where generated files are written.</param>

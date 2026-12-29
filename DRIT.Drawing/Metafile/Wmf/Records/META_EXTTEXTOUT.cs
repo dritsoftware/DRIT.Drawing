@@ -53,6 +53,9 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
         /// </summary>
         public short[] Dx { get; set; } = Array.Empty<short>();
 
+        /// <summary>The padding byte after a string of odd length.</summary>
+        public byte Padding { get; set; }
+
         public META_EXTTEXTOUT()
         {
             Header.RecordFunction = Enumerations.RecordType.META_EXTTEXTOUT;
@@ -60,6 +63,7 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
 
         public override void Read(BinaryReader reader)
         {
+            long end = ParametersEnd(reader);
             Y = reader.ReadInt16();
             X = reader.ReadInt16();
             StringLength = reader.ReadInt16();
@@ -73,17 +77,19 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
             }
 
             byte[] stringBytes = reader.ReadBytes(StringLength);
-            String = Encoding.Default.GetString(stringBytes);
+            String = Latin1.GetString(stringBytes);
 
             if (StringLength > 0 && StringLength % 2 != 0)
             {
-                reader.ReadByte(); // consume padding byte
+                Padding = reader.ReadByte(); // the byte that makes the string a whole number of words (GDI leaves whatever was in it)
             }
 
-            if ((fwOpts & ExtTextOutOptions.ETO_PDY) != 0)
+            // the advances are there when the record has room for them (a pair for each character with ETO_PDY), whatever the options say
+            int count = (int)Math.Max(0, (end - reader.BaseStream.Position) / 2);
+            if (count >= StringLength && StringLength > 0)
             {
-                Dx = new short[StringLength];
-                for (int i = 0; i < StringLength; i++)
+                Dx = new short[count];
+                for (int i = 0; i < count; i++)
                 {
                     Dx[i] = reader.ReadInt16();
                 }
@@ -104,21 +110,21 @@ namespace DRIT.Drawing.Metafile.Wmf.Records
                 Rectangle.Write(writer);
             }
 
-            byte[] stringBytes = Encoding.Default.GetBytes(String);
+            byte[] stringBytes = Latin1.GetBytes(String);
             writer.Write(stringBytes);
 
             if (StringLength > 0 && StringLength % 2 != 0)
             {
-                writer.Write((byte)0);
+                writer.Write(Padding);
             }
 
-            if ((fwOpts & ExtTextOutOptions.ETO_PDY) != 0)
+            foreach (short val in Dx)
             {
-                foreach (short val in Dx)
-                {
-                    writer.Write(val);
-                }
+                writer.Write(val);
             }
         }
+
+        // one byte for each character, so that what was read is what is written (the code page of the text is not known here)
+        private static readonly Encoding Latin1 = Encoding.GetEncoding("iso-8859-1");
     }
 }

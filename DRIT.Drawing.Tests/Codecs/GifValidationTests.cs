@@ -73,7 +73,7 @@ public sealed class GifValidationTests
     }
 
     [TestMethod]
-    public void Gif_TruncatedImageSubBlock_ThrowsInvalidData()
+    public void Gif_TruncatedImageSubBlock_ThrowsInvalidDataWhenStrict_AndKeepsThePixelsThatAreThere()
     {
         byte[] bytes = MakeGif();
         int imageDescriptor = Array.IndexOf(bytes, (byte)0x2C);
@@ -81,13 +81,16 @@ public sealed class GifValidationTests
         int subBlockSize = imageDescriptor + 10 + 1;
         bytes[subBlockSize] = 0xFF;
 
-        Assert.ThrowsException<InvalidDataException>(() => Decode(bytes));
+        using (var stream = new MemoryStream(bytes))
+            Assert.ThrowsException<InvalidDataException>(() => new Bitmap(stream, new ImageLoadOptions { Strict = true }));
+        using Bitmap partial = Decode(bytes);
+        Assert.IsTrue(partial.DecodeWarnings.Count > 0);
     }
 
     private static Bitmap Decode(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
-        return new Bitmap(stream);
+        return new Bitmap(stream, ImageDecodeLimits.Default);
     }
 
     private static byte[] MakeGif()

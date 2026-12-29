@@ -22,12 +22,13 @@ namespace DRIT.Drawing
     /// A <see cref="Graphics"/> object is associated with a specific device context and is used to
     /// perform drawing operations. It is typically obtained from a <see cref="Bitmap"/> via <see cref="FromImage"/>.
     /// </remarks>
-    public class Graphics : IDrawingContext
+    public partial class Graphics : IDrawingContext
     {
         private readonly Bitmap? _target;
         private Matrix _transform;
         private Region _clip;
         private Point _renderingOrigin;
+        private int _textContrast = 4;
         private bool _disposed;
 
         // Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬ Rendering-hint backing fields Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬
@@ -36,6 +37,8 @@ namespace DRIT.Drawing
         private CompositingMode    _compositingMode;
         private CompositingQuality _compositingQuality;
         private PixelOffsetMode    _pixelOffsetMode;
+        private bool               _antiAliasAtCorners;
+        private bool               _glyphFill;
         private TextRenderingHint  _textRenderingHint;
         private GraphicsUnit       _pageUnit;
         private float              _pageScale;
@@ -58,12 +61,12 @@ namespace DRIT.Drawing
         {
             _target = target ?? throw new ArgumentNullException(nameof(target));
             _transform = new Matrix();
-            _clip = new Region(new RectangleF(0f, 0f, target.Width, target.Height));
+            _clip = new Region();   // like GDI+, the clip of a new Graphics is infinite; what is drawn is limited to the surface
 
             _pageUnit = GraphicsUnit.Pixel;
             _pageScale = 1f;
             _smoothingMode = SmoothingMode.None;
-            _interpolationMode = InterpolationMode.NearestNeighbor;
+            _interpolationMode = InterpolationMode.Bilinear;
             _compositingMode = CompositingMode.SourceOver;
             _compositingQuality = CompositingQuality.Default;
             _pixelOffsetMode = PixelOffsetMode.Default;
@@ -84,7 +87,7 @@ namespace DRIT.Drawing
             _pageUnit = GraphicsUnit.Pixel;
             _pageScale = 1f;
             _smoothingMode = SmoothingMode.None;
-            _interpolationMode = InterpolationMode.NearestNeighbor;
+            _interpolationMode = InterpolationMode.Bilinear;
             _compositingMode = CompositingMode.SourceOver;
             _compositingQuality = CompositingQuality.Default;
             _pixelOffsetMode = PixelOffsetMode.Default;
@@ -145,7 +148,13 @@ namespace DRIT.Drawing
         public GraphicsUnit PageUnit
         {
             get => _pageUnit;
-            set { _pageUnit = value; OnHintChanged(value); }
+            set
+            {
+                if (value == GraphicsUnit.World)
+                    throw new ArgumentException("GraphicsUnit.World is not a valid page unit.", nameof(value));
+                _pageUnit = value;
+                OnHintChanged(value);
+            }
         }
 
         /// <summary>
@@ -154,7 +163,13 @@ namespace DRIT.Drawing
         public float PageScale
         {
             get => _pageScale;
-            set { _pageScale = value; OnHintChanged(value); }
+            set
+            {
+                if (!(value > 0f) || float.IsInfinity(value))
+                    throw new ArgumentException("The page scale must be a positive, finite number.", nameof(value));
+                _pageScale = value;
+                OnHintChanged(value);
+            }
         }
 
         /// <summary>
@@ -207,6 +222,12 @@ namespace DRIT.Drawing
             set { _pixelOffsetMode = value; OnHintChanged(value); }
         }
 
+        /// <summary>Whether the pixels of a drawn picture are read at the middle of their squares (<c>Half</c> and <c>HighQuality</c>) and not at their corners.</summary>
+        /// <summary>Keeps the anti-aliased shapes where their coordinates put them whatever the pixel offset mode is (the surfaces that the library draws itself).</summary>
+        internal bool AntiAliasAtCorners { get => _antiAliasAtCorners; set => _antiAliasAtCorners = value; }
+
+        private bool PixelOffsetIsHalf => _pixelOffsetMode == PixelOffsetMode.Half || _pixelOffsetMode == PixelOffsetMode.HighQuality;
+
         /// <summary>
         /// Gets or sets the text rendering hint for text quality.
         /// </summary>
@@ -217,9 +238,39 @@ namespace DRIT.Drawing
         }
 
         /// <summary>
-        /// Gets or sets the clipping region for this <see cref="Graphics"/>.
+        /// Gets or sets the gamma correction value for rendering anti-aliased text, from 0 to 12 (default 4).
+        /// </summary>
+        /// <remarks>The value is stored and saved with the graphics state; the software renderer does not apply a text gamma.</remarks>
+        /// <exception cref="ArgumentException">The value is not between 0 and 12.</exception>
+        public int TextContrast
+        {
+            get { ThrowIfDisposed(); return _textContrast; }
+            set
+            {
+                ThrowIfDisposed();
+                if (value < 0 || value > 12) throw new ArgumentException("Parameter is not valid.");
+                _textContrast = value;
+            }
+        }
+
+        /// <summary>
+        /// Gets or sets the clipping region for this <see cref="Graphics"/>, in world coordinates: a region that is set is mapped through the world
+        /// transform (and the page transform) that is current, and the region that is read is mapped back through it.
         /// </summary>
         public Region Clip
+        {
+            get { ThrowIfDisposed(); return ClipToWorld(); }
+            set
+            {
+                ThrowIfDisposed();
+                if (value == null) throw new ArgumentNullException(nameof(value));
+                ReplaceClip(ToClipSpace(value));
+                OnClipChanged();
+            }
+        }
+
+        // the clip in the coordinates of the surface (before the world transform of the caller), which is how the library passes clips around
+        internal Region DeviceClip
         {
             get { ThrowIfDisposed(); return _clip.Clone(); }
             set
@@ -231,12 +282,102 @@ namespace DRIT.Drawing
             }
         }
 
+        // the clip as an infinite or whole pixel rectangle in surface coordinates
+        private RectangleF DeviceClipBox(bool visible)
+        {
+            var t = _clip.GetPixelBox();
+            if (t.Unbounded && visible)
+            {
+                // an infinite region that has had parts cut out: what is left of it inside the surface
+                using (var inside = _clip.Clone())
+                {
+                    inside.Intersect(new RectangleF(0f, 0f, Width, Height));
+                    t = inside.GetPixelBox();
+                }
+            }
+
+            RectangleF dev;
+            if (t.Unbounded) dev = new RectangleF(-4194304f, -4194304f, 8388608f, 8388608f);
+            else if (t.IsEmpty) return RectangleF.Empty;
+            else dev = new RectangleF(t.X0, t.Y0, t.Width, t.Height);
+
+            if (visible)
+            {
+                dev = RectangleF.Intersect(dev, new RectangleF(0f, 0f, Width, Height));
+                if (dev.IsEmpty) return RectangleF.Empty;
+            }
+
+            return dev;
+        }
+
+        // the matrix from the world coordinates of the caller to the surface (the page transform, then the world transform, as the drawing calls apply them)
+        private Matrix WorldToClipSpace()
+        {
+            var m = new Matrix();
+            float s = ToPixels(1f, PageUnit);
+            if (s != 1f) m.Scale(s, s);
+            if (!_transform.IsIdentity) m.Multiply(_transform, MatrixOrder.Append);
+            return m;
+        }
+
+        // a region given in world coordinates, in the coordinates of the clip
+        private Region ToClipSpace(Region world)
+        {
+            var r = world.Clone();
+            using (var m = WorldToClipSpace())
+                if (!m.IsIdentity) r.Transform(m);
+            return r;
+        }
+
+        // the clip in world coordinates
+        private Region ClipToWorld()
+        {
+            var r = _clip.Clone();
+            using (var m = WorldToClipSpace())
+            {
+                if (!m.IsIdentity && m.IsInvertible)
+                {
+                    m.Invert();
+                    r.Transform(m);
+                }
+            }
+
+            return r;
+        }
+
+        // the box of a rectangle of the surface in world coordinates
+        private RectangleF DeviceBoxToWorld(RectangleF device)
+        {
+            using (var m = WorldToClipSpace())
+            {
+                if (m.IsIdentity || !m.IsInvertible) return device;
+                m.Invert();
+                var pts = new[]
+                {
+                    new PointF(device.Left, device.Top), new PointF(device.Right, device.Top),
+                    new PointF(device.Right, device.Bottom), new PointF(device.Left, device.Bottom),
+                };
+                m.TransformPoints(pts);
+                float x0 = pts[0].X, x1 = pts[0].X, y0 = pts[0].Y, y1 = pts[0].Y;
+                for (int i = 1; i < 4; i++)
+                {
+                    if (pts[i].X < x0) x0 = pts[i].X;
+                    if (pts[i].X > x1) x1 = pts[i].X;
+                    if (pts[i].Y < y0) y0 = pts[i].Y;
+                    if (pts[i].Y > y1) y1 = pts[i].Y;
+                }
+
+                return new RectangleF(x0, y0, x1 - x0, y1 - y0);
+            }
+        }
+
         /// <summary>
-        /// Gets the bounding rectangle of the clipping region.
+        /// Gets the bounding rectangle of the clipping region in world coordinates: the box of the pixels the clip covers (an infinite clip has the bounds
+        /// of an infinite region, an empty clip has an empty box).
         /// </summary>
         public RectangleF ClipBounds
         {
-            get { ThrowIfDisposed(); return _clip.GetBounds(this); }
+            get { ThrowIfDisposed(); return DeviceBoxToWorld(DeviceClipBox(false)); }
         }
 
         /// <summary>
@@ -248,17 +389,28 @@ namespace DRIT.Drawing
         }
 
         /// <summary>
-        /// Gets the visible clipping bounds.
+        /// Gets a value indicating whether the visible part of the clipping region, the part inside the drawing surface, is empty.
         /// </summary>
-        public RectangleF VisibleClipBounds
+        public bool IsVisibleClipEmpty
         {
             get
             {
                 ThrowIfDisposed();
-                var b = ClipBounds;
-                var s = new RectangleF(0f, 0f, Width, Height);
-                return RectangleF.Intersect(b, s);
+                if (_clip.IsEmpty(this)) return true;
+                using (var visible = _clip.Clone())
+                {
+                    visible.Intersect(new RectangleF(0f, 0f, Width, Height));
+                    return visible.IsEmpty(this);
+                }
             }
+        }
+
+        /// <summary>
+        /// Gets the bounding rectangle of the part of the clipping region that is inside the drawing surface, in world coordinates.
+        /// </summary>
+        public RectangleF VisibleClipBounds
+        {
+            get { ThrowIfDisposed(); return DeviceBoxToWorld(DeviceClipBox(true)); }
         }
 
         /// <summary>
@@ -288,6 +440,90 @@ namespace DRIT.Drawing
         {
             get { ThrowIfDisposed(); return _renderingOrigin; }
             set { ThrowIfDisposed(); _renderingOrigin = value; OnHintChanged(value); }
+        }
+
+        /// <summary>
+        /// Converts points between coordinate spaces: world (before the world transformation), page (after it, in page units) and device (pixels).
+        /// </summary>
+        /// <param name="destSpace">The space to convert to.</param>
+        /// <param name="srcSpace">The space the points are in.</param>
+        /// <param name="pts">The points, converted in place.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="pts"/> is null.</exception>
+        /// <exception cref="ArgumentException">A space is not a defined <see cref="CoordinateSpace"/> value.</exception>
+        public void TransformPoints(CoordinateSpace destSpace, CoordinateSpace srcSpace, PointF[] pts)
+        {
+            ThrowIfDisposed();
+            if (pts == null) throw new ArgumentNullException(nameof(pts));
+            if (!IsDefined(destSpace) || !IsDefined(srcSpace)) throw new ArgumentException("Parameter is not valid.");
+            if (destSpace == srcSpace || pts.Length == 0) return;
+
+            // world -> page is the world transform; page -> device is the page scale.
+            float unit = PageToDeviceScaleX();
+            float unitY = PageToDeviceScaleY();
+            for (int i = 0; i < pts.Length; i++)
+            {
+                float x = pts[i].X, y = pts[i].Y;
+                if (srcSpace == CoordinateSpace.World)
+                {
+                    var p = new[] { new PointF(x, y) };
+                    _transform.TransformPoints(p);
+                    x = p[0].X; y = p[0].Y;
+                }
+                else if (srcSpace == CoordinateSpace.Device)
+                {
+                    x /= unit; y /= unitY;
+                }
+                // now in page space
+                if (destSpace == CoordinateSpace.World)
+                {
+                    if (!_transform.IsInvertible) throw new ArgumentException("Parameter is not valid.");
+                    using (var inv = _transform.Clone())
+                    {
+                        inv.Invert();
+                        var p = new[] { new PointF(x, y) };
+                        inv.TransformPoints(p);
+                        x = p[0].X; y = p[0].Y;
+                    }
+                }
+                else if (destSpace == CoordinateSpace.Device)
+                {
+                    x *= unit; y *= unitY;
+                }
+                pts[i] = new PointF(x, y);
+            }
+        }
+
+        /// <inheritdoc cref="TransformPoints(CoordinateSpace, CoordinateSpace, PointF[])"/>
+        public void TransformPoints(CoordinateSpace destSpace, CoordinateSpace srcSpace, Point[] pts)
+        {
+            if (pts == null) throw new ArgumentNullException(nameof(pts));
+            var f = new PointF[pts.Length];
+            for (int i = 0; i < pts.Length; i++) f[i] = new PointF(pts[i].X, pts[i].Y);
+            TransformPoints(destSpace, srcSpace, f);
+            for (int i = 0; i < pts.Length; i++)
+                pts[i] = new Point((int)Math.Round(f[i].X, MidpointRounding.AwayFromZero), (int)Math.Round(f[i].Y, MidpointRounding.AwayFromZero));
+        }
+
+        private static bool IsDefined(CoordinateSpace space)
+            => space == CoordinateSpace.World || space == CoordinateSpace.Page || space == CoordinateSpace.Device;
+
+        private float PageToDeviceScaleX() => PageUnitScale(DpiX);
+
+        private float PageToDeviceScaleY() => PageUnitScale(DpiY);
+
+        private float PageUnitScale(float dpi)
+        {
+            float perUnit;
+            switch (_pageUnit)
+            {
+                case GraphicsUnit.Display: perUnit = dpi / 75f; break;
+                case GraphicsUnit.Document: perUnit = dpi / 300f; break;
+                case GraphicsUnit.Inch: perUnit = dpi; break;
+                case GraphicsUnit.Millimeter: perUnit = dpi / 25.4f; break;
+                case GraphicsUnit.Point: perUnit = dpi / 72f; break;
+                default: perUnit = 1f; break;
+            }
+            return perUnit * _pageScale;
         }
 
         /// <summary>
@@ -402,7 +638,7 @@ namespace DRIT.Drawing
             if (points.Length < 2) return;
 
             using var path = new GraphicsPath();
-            path.AddLines(ToPointFs(points));
+            path.AddLinesCore(ToPointFs(points));
             DrawPath(pen, path);
         }
 
@@ -428,7 +664,7 @@ namespace DRIT.Drawing
 
                 if (hasPolyline)
                     path.StartFigure();
-                path.AddLines(ToPointFs(points));
+                path.AddLinesCore(ToPointFs(points));
                 hasPolyline = true;
             }
 
@@ -521,10 +757,12 @@ namespace DRIT.Drawing
         /// <param name="rect">The bounding rectangle of the arc.</param>
         /// <param name="startAngle">The start angle of the arc in degrees.</param>
         /// <param name="sweepAngle">The sweep angle of the arc in degrees.</param>
+        /// <exception cref="ArgumentException">The width or height of <paramref name="rect"/> is zero or negative.</exception>
         public void DrawArc(Pen pen, RectangleF rect, float startAngle, float sweepAngle)
         {
             ThrowIfDisposed();
             if (pen == null) throw new ArgumentNullException(nameof(pen));
+            ThrowIfEmptyEllipseRect(rect);
 
             var r = ToRectangleF(rect);
             using var path = new GraphicsPath();
@@ -562,7 +800,7 @@ namespace DRIT.Drawing
             if (points == null) throw new ArgumentNullException(nameof(points));
 
             using var path = new GraphicsPath();
-            path.AddBeziers(ToPointFs(points));
+            path.AddBeziersCore(ToPointFs(points));
             DrawPath(pen, path);
         }
 
@@ -613,7 +851,7 @@ namespace DRIT.Drawing
             if (points == null) throw new ArgumentNullException(nameof(points));
 
             using var path = new GraphicsPath();
-            path.AddPolygon(ToPointFs(points));
+            path.AddPolygonCore(ToPointFs(points));
             DrawPath(pen, path);
         }
 
@@ -630,7 +868,7 @@ namespace DRIT.Drawing
 
             using var path = new GraphicsPath();
             path.PreferPolygon16 = true;
-            path.AddPolygon(ToPointFs(points));
+            path.AddPolygonCore(ToPointFs(points));
             DrawPath(pen, path);
         }
 
@@ -655,11 +893,18 @@ namespace DRIT.Drawing
         /// <param name="path">The path to stroke.</param>
         protected virtual void DrawPathCore(Pen pen, GraphicsPath path)
         {
+            if (_layerFrame != null)
+            {
+                LayerChild()?.DrawPathCore(pen, path);
+                return;
+            }
+
+            using var toSurface = ShapeTransform();
             Rasterizer.DrawPath(
                 _target!,
                 path,
                 pen,
-                _transform,
+                toSurface,
                 GetClipRect(),
                 SmoothingMode,
                 CompositingMode,
@@ -673,10 +918,12 @@ namespace DRIT.Drawing
         /// <param name="rect">The bounding rectangle of the pie.</param>
         /// <param name="startAngle">The start angle of the pie in degrees.</param>
         /// <param name="sweepAngle">The sweep angle of the pie in degrees.</param>
+        /// <exception cref="ArgumentException">The width or height of <paramref name="rect"/> is zero or negative.</exception>
         public void DrawPie(Pen pen, RectangleF rect, float startAngle, float sweepAngle)
         {
             ThrowIfDisposed();
             if (pen == null) throw new ArgumentNullException(nameof(pen));
+            ThrowIfEmptyEllipseRect(rect);
 
             var r = ToRectangleF(rect);
             float cx = r.X + r.Width * 0.5f;
@@ -786,7 +1033,7 @@ namespace DRIT.Drawing
             if (points == null) throw new ArgumentNullException(nameof(points));
 
             using var path = new GraphicsPath(fillMode);
-            path.AddPolygon(ToPointFs(points));
+            path.AddPolygonCore(ToPointFs(points));
             FillPath(brush, path);
         }
 
@@ -816,7 +1063,7 @@ namespace DRIT.Drawing
             using var path = new GraphicsPath();
             path.PreferPolygon16 = true;
             path.FillPolygon16WithoutOutline = suppressOutline;
-            path.AddPolygon(ToPointFs(points));
+            path.AddPolygonCore(ToPointFs(points));
             FillPath(brush, path);
         }
 
@@ -838,7 +1085,7 @@ namespace DRIT.Drawing
             {
                 if (polygons[index] == null)
                     throw new ArgumentException("Polygon points cannot be null.", nameof(polygons));
-                path.AddPolygon(ToPointFs(polygons[index]));
+                path.AddPolygonCore(ToPointFs(polygons[index]));
             }
             FillPath(brush, path);
         }
@@ -850,10 +1097,12 @@ namespace DRIT.Drawing
         /// <param name="rect">The bounding rectangle of the pie.</param>
         /// <param name="startAngle">The start angle of the pie in degrees.</param>
         /// <param name="sweepAngle">The sweep angle of the pie in degrees.</param>
+        /// <exception cref="ArgumentException">The width or height of <paramref name="rect"/> is zero or negative.</exception>
         public void FillPie(Brush brush, RectangleF rect, float startAngle, float sweepAngle)
         {
             ThrowIfDisposed();
             if (brush == null) throw new ArgumentNullException(nameof(brush));
+            ThrowIfEmptyEllipseRect(rect);
 
             var r = ToRectangleF(rect);
             float cx = r.X + r.Width * 0.5f;
@@ -904,17 +1153,28 @@ namespace DRIT.Drawing
         /// </summary>
         protected virtual void FillPathCore(Brush brush, GraphicsPath path, FillMode fillMode)
         {
+            if (_layerFrame != null)
+            {
+                LayerChild()?.FillPathCore(brush, path, fillMode);
+                return;
+            }
+
+            using var toSurface = ShapeTransform();
             Rasterizer.FillPath(
                 _target!,
                 path,
-                brush,
-                _transform,
+                brush is HatchBrush hatch ? WithRenderingOrigin(hatch) : brush,
+                toSurface,
                 fillMode,
                 GetClipRect(),
                 SmoothingMode,
                 CompositingMode,
                 InterpolationMode);
         }
+
+        // a hatch is a pattern of device pixels that starts at the rendering origin of the surface
+        private HatchBrush WithRenderingOrigin(HatchBrush hatch)
+            => hatch.ForScratch(1, new Point(-_renderingOrigin.X, -_renderingOrigin.Y));
 
         /// <summary>
         /// Fills the interior of a closed curve with the specified brush.
@@ -928,6 +1188,9 @@ namespace DRIT.Drawing
             ThrowIfDisposed();
             if (brush == null) throw new ArgumentNullException(nameof(brush));
             if (points == null) throw new ArgumentNullException(nameof(points));
+
+            // GDI+ accepts fewer than three points here and simply paints nothing; the path API itself rejects them.
+            if (points.Length < 3) return;
 
             using var path = new GraphicsPath(fillMode);
             path.AddClosedCurve(ToPointFs(points), tension);
@@ -952,7 +1215,7 @@ namespace DRIT.Drawing
         }
 
         /// <summary>
-        /// Sets the clipping region to the specified rectangle.
+        /// Sets the clipping region to the specified rectangle (in world coordinates: the rectangle is mapped through the current transform).
         /// </summary>
         /// <param name="rect">The rectangle to clip to.</param>
         /// <param name="combineMode">The combine mode for the clipping operation (default Replace).</param>
@@ -960,20 +1223,20 @@ namespace DRIT.Drawing
             => SetClip(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), combineMode);
 
         /// <summary>
-        /// Sets the clipping region to the specified rectangle.
+        /// Sets the clipping region to the specified rectangle (in world coordinates: the rectangle is mapped through the current transform).
+        /// A rectangle with a negative size is the same rectangle with its corner at the other end.
         /// </summary>
         /// <param name="rect">The rectangle to clip to.</param>
         /// <param name="combineMode">The combine mode for the clipping operation (default Replace).</param>
         public void SetClip(RectangleF rect, CombineMode combineMode = CombineMode.Replace)
         {
             ThrowIfDisposed();
-            using var region = new Region(ToRectangleF(rect));
-            ApplyClip(region, combineMode);
-            OnClipChanged();
+            using (var world = new Region(NormalizeRect(rect)))
+                SetClip(world, combineMode);
         }
 
         /// <summary>
-        /// Sets the clipping region to the specified path.
+        /// Sets the clipping region to the specified path (in world coordinates: the path is mapped through the current transform).
         /// </summary>
         /// <param name="path">The path to clip to.</param>
         /// <param name="combineMode">The combine mode for the clipping operation (default Replace).</param>
@@ -981,13 +1244,12 @@ namespace DRIT.Drawing
         {
             ThrowIfDisposed();
             if (path == null) throw new ArgumentNullException(nameof(path));
-            using var region = new Region(path);
-            ApplyClip(region, combineMode);
-            OnClipChanged();
+            using (var world = new Region(path))
+                SetClip(world, combineMode);
         }
 
         /// <summary>
-        /// Sets the clipping region to the specified region.
+        /// Sets the clipping region to the specified region (in world coordinates: the region is mapped through the current transform).
         /// </summary>
         /// <param name="region">The region to clip to.</param>
         /// <param name="combineMode">The combine mode for the clipping operation (default Replace).</param>
@@ -995,7 +1257,8 @@ namespace DRIT.Drawing
         {
             ThrowIfDisposed();
             if (region == null) throw new ArgumentNullException(nameof(region));
-            ApplyClip(region, combineMode);
+            using (var device = ToClipSpace(region))
+                ApplyClip(device, combineMode);
             OnClipChanged();
         }
 
@@ -1030,25 +1293,115 @@ namespace DRIT.Drawing
         public void ExcludeClip(Region region) => SetClip(region, CombineMode.Exclude);
 
         /// <summary>
-        /// Resets the clipping region to the entire graphics surface.
+        /// Resets the clipping region to an infinite region.
         /// </summary>
-public void ResetClip()
+        public void ResetClip()
         {
             ThrowIfDisposed();
-            ReplaceClip(new Region(new RectangleF(0f, 0f, Width, Height)));
+            ReplaceClip(new Region());
             OnClipChanged();
         }
 
         /// <summary>
-        /// Translates the clipping region by the specified amount.
+        /// Translates the clipping region by the specified amount, in world coordinates (the offset is mapped through the current transform).
         /// </summary>
         /// <param name="dx">The horizontal translation.</param>
         /// <param name="dy">The vertical translation.</param>
         public void TranslateClip(float dx, float dy)
         {
             ThrowIfDisposed();
-            _clip.Translate(ToPixels(dx, PageUnit), ToPixels(dy, PageUnit));
+            using (var m = WorldToClipSpace())
+            {
+                var v = new[] { new PointF(dx, dy) };
+                m.TransformVectors(v);
+                _clip.Translate(v[0].X, v[0].Y);
+            }
+
+            _clipVersion++;
             OnClipChanged();
+        }
+
+        /// <summary>
+        /// Translates the clipping region by the specified amount, in world coordinates.
+        /// </summary>
+        /// <param name="dx">The horizontal translation.</param>
+        /// <param name="dy">The vertical translation.</param>
+        public void TranslateClip(int dx, int dy) => TranslateClip((float)dx, (float)dy);
+
+        // The members of IDrawingContext name clips in the coordinates of the surface: that is how clips are recorded, replayed and passed between the
+        // contexts of the library (and an importer works out device coordinates itself). A caller of Graphics uses the world coordinates above.
+        Region IDrawingContext.Clip
+        {
+            get => DeviceClip;
+            set => DeviceClip = value;
+        }
+
+        void IDrawingContext.SetClip(RectangleF rect, CombineMode mode)
+        {
+            ThrowIfDisposed();
+            using (var region = new Region(ToRectangleF(NormalizeRect(rect))))
+                ApplyClipAndNotify(region, mode);
+        }
+
+        void IDrawingContext.SetClip(GraphicsPath path, CombineMode mode)
+        {
+            ThrowIfDisposed();
+            if (path == null) throw new ArgumentNullException(nameof(path));
+            using (var region = new Region(path))
+                ApplyClipAndNotify(region, mode);
+        }
+
+        void IDrawingContext.SetClip(Region region, CombineMode mode)
+        {
+            ThrowIfDisposed();
+            if (region == null) throw new ArgumentNullException(nameof(region));
+            ApplyClipAndNotify(region, mode);
+        }
+
+        void IDrawingContext.IntersectClip(RectangleF rect) => ((IDrawingContext)this).SetClip(rect, CombineMode.Intersect);
+        void IDrawingContext.IntersectClip(Region region) => ((IDrawingContext)this).SetClip(region, CombineMode.Intersect);
+        void IDrawingContext.ExcludeClip(Rectangle rect) => ((IDrawingContext)this).SetClip(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), CombineMode.Exclude);
+        void IDrawingContext.ExcludeClip(Region region) => ((IDrawingContext)this).SetClip(region, CombineMode.Exclude);
+
+        void IDrawingContext.TranslateClip(float dx, float dy)
+        {
+            ThrowIfDisposed();
+            _clip.Translate(ToPixels(dx, PageUnit), ToPixels(dy, PageUnit));
+            _clipVersion++;
+            OnClipChanged();
+        }
+
+        // a region in the coordinates of the surface is combined into the clip
+        internal void ApplyDeviceClip(Region region, CombineMode mode) => ((IDrawingContext)this).SetClip(region, mode);
+
+        private void ApplyClipAndNotify(Region region, CombineMode mode)
+        {
+            try
+            {
+                ApplyClip(region, mode);
+            }
+            catch (Drawing2D.RegionTooComplexException)
+            {
+                // a picture that narrows its clip thousands of times with shapes that cannot be merged: the clip stays as it was (the same as a clip record that was not played),
+                // where the library would otherwise run out of stack
+            }
+
+            OnClipChanged();
+        }
+
+        // no world transform, and a page unit that is the pixel (a page scale does not count)
+        internal bool HasNoWorldTransform => _transform.IsIdentity && (PageUnit == GraphicsUnit.Pixel || PageUnit == GraphicsUnit.Display);
+
+        private bool HasRotationOrShear
+        {
+            get { var e = _transform.Elements; return e[1] != 0f || e[2] != 0f; }
+        }
+
+        private static RectangleF NormalizeRect(RectangleF r)
+        {
+            float x = r.Width < 0f ? r.X + r.Width : r.X;
+            float y = r.Height < 0f ? r.Y + r.Height : r.Y;
+            return new RectangleF(x, y, Math.Abs(r.Width), Math.Abs(r.Height));
         }
 
         /// <summary>
@@ -1101,6 +1454,8 @@ public void ResetClip()
         public virtual GraphicsContainer BeginContainer(RectangleF dstRect, RectangleF srcRect, GraphicsUnit unit)
         {
             ThrowIfDisposed();
+            if (unit == GraphicsUnit.World || unit == GraphicsUnit.Display)
+                throw new ArgumentException("The unit of a container must not be World or Display.", nameof(unit));
             var container = BeginContainer();
 
             float sx = srcRect.Width == 0f ? 1f : dstRect.Width / srcRect.Width;
@@ -1144,6 +1499,12 @@ public void ResetClip()
         /// </summary>
         protected virtual void ClearCore(Color color)
         {
+            if (_layerFrame != null)
+            {
+                LayerChild()?.ClearCore(color);
+                return;
+            }
+
             int bpp = Bitmap.GetBytesPerPixel(_target!._format);
             if (bpp < 3)
             {
@@ -1318,6 +1679,28 @@ public void ResetClip()
         {
             ThrowIfDisposed();
             if (image == null) throw new ArgumentNullException(nameof(image));
+            ThrowIfWorldSourceUnit(srcUnit);
+            if (image is SvgImage scene)
+            {
+                if (imageAttr == null)
+                {
+                    DrawSceneImage(scene, destRect, ToSrcPixelRect(srcRect, srcUnit, image));
+                    return;
+                }
+
+                // Image attributes (a color matrix, an opacity) act on pixels: the scene is drawn as the bitmap it renders to
+                using (var rendered = scene.RenderToBitmap())
+                    DrawImageCore(rendered, destRect, ToSrcPixelRect(srcRect, srcUnit, image), GraphicsUnit.Pixel, imageAttr);
+                return;
+            }
+
+            if (image is Imaging.Metafile picture && imageAttr == null && IsWholeImage(picture, srcRect, srcUnit))
+            {
+                // a metafile is played at the size it is drawn, not rasterised at its own size first
+                picture.PlayInto(this, destRect);
+                return;
+            }
+
             DrawImageCore(image, destRect, srcRect, srcUnit, imageAttr);
         }
 
@@ -1328,13 +1711,36 @@ public void ResetClip()
         protected virtual void DrawImageCore(Image image, RectangleF destRect, RectangleF srcRect,
                                              GraphicsUnit srcUnit, ImageAttributes? imageAttr)
         {
+            if (_layerFrame != null)
+            {
+                LayerChild()?.DrawImageCore(image, destRect, srcRect, srcUnit, imageAttr);
+                return;
+            }
+
             bool disposeSrc;
             Bitmap src = GetBitmapSource(image, out disposeSrc);
             try
             {
-                var d  = ToRectangleF(destRect);
                 var sr = ToSrcPixelRect(srcRect, srcUnit, image);
-                ImageRenderer.Render(_target!, src, d, sr, GetClipRect(), InterpolationMode, CompositingMode, imageAttr);
+                var e = _transform.Elements;
+                if (_transform.IsIdentity)
+                {
+                    var d = DeviceRect(ToRectangleF(destRect));
+                    ImageRenderer.Render(_target!, src, d, sr, GetClipRect(), InterpolationMode, CompositingMode, imageAttr, PixelOffsetIsHalf);
+                }
+                else if (e[1] == 0f && e[2] == 0f && e[0] > 0f && e[3] > 0f)
+                {
+                    // the world transform scales and moves the rectangle (as it does what a path draws)
+                    var d = DeviceRect(new RectangleF(destRect.X * e[0] + e[4], destRect.Y * e[3] + e[5], destRect.Width * e[0], destRect.Height * e[3]));
+                    ImageRenderer.Render(_target!, src, d, sr, GetClipRect(), InterpolationMode, CompositingMode, imageAttr, PixelOffsetIsHalf);
+                }
+                else
+                {
+                    // turned, skewed or mirrored: the image is drawn into the parallelogram that the rectangle becomes
+                    var pts = new[] { new PointF(destRect.Left, destRect.Top), new PointF(destRect.Right, destRect.Top), new PointF(destRect.Left, destRect.Bottom) };
+                    _transform.TransformPoints(pts);
+                    ImageRenderer.RenderAffine(_target!, src, DevicePoints(pts), sr, GetClipRect(), InterpolationMode, CompositingMode, imageAttr, PixelOffsetIsHalf);
+                }
             }
             finally
             {
@@ -1387,6 +1793,42 @@ public void ResetClip()
             ThrowIfDisposed();
             if (image == null) throw new ArgumentNullException(nameof(image));
             if (destPoints == null) throw new ArgumentNullException(nameof(destPoints));
+            ThrowIfWorldSourceUnit(srcUnit);
+            if (destPoints.Length != 3)
+                throw new ArgumentException("Exactly three points (upper-left, upper-right, lower-left of a parallelogram) are required.", nameof(destPoints));
+            if (image is SvgImage scene)
+            {
+                if (imageAttr == null)
+                {
+                    DrawSceneImage(scene, destPoints, ToSrcPixelRect(srcRect, srcUnit, image));
+                    return;
+                }
+
+                using (var rendered = scene.RenderToBitmap())
+                    DrawImageCore(rendered, destPoints, ToSrcPixelRect(srcRect, srcUnit, image), GraphicsUnit.Pixel, imageAttr);
+                return;
+            }
+
+            if (image is Imaging.Metafile picture && imageAttr == null && IsWholeImage(picture, srcRect, srcUnit))
+            {
+                float w = picture.Width, h = picture.Height;
+                float m11 = (destPoints[1].X - destPoints[0].X) / w, m12 = (destPoints[1].Y - destPoints[0].Y) / w;
+                float m21 = (destPoints[2].X - destPoints[0].X) / h, m22 = (destPoints[2].Y - destPoints[0].Y) / h;
+                GraphicsState saved = Save();
+                try
+                {
+                    using (var map = new Matrix(m11, m12, m21, m22, destPoints[0].X, destPoints[0].Y))
+                        MultiplyTransform(map, MatrixOrder.Prepend);
+                    picture.PlayInto(this, new RectangleF(0f, 0f, w, h));
+                }
+                finally
+                {
+                    Restore(saved);
+                }
+
+                return;
+            }
+
             DrawImageCore(image, destPoints, srcRect, srcUnit, imageAttr);
         }
 
@@ -1397,13 +1839,25 @@ public void ResetClip()
         protected virtual void DrawImageCore(Image image, PointF[] destPoints, RectangleF srcRect,
                                              GraphicsUnit srcUnit, ImageAttributes? imageAttr)
         {
+            if (_layerFrame != null)
+            {
+                LayerChild()?.DrawImageCore(image, destPoints, srcRect, srcUnit, imageAttr);
+                return;
+            }
+
             bool disposeSrc;
             Bitmap src = GetBitmapSource(image, out disposeSrc);
             try
             {
-                var pts = ToPointFs(destPoints);
+                var worldPoints = ToPointFs(destPoints);
+                if (!_transform.IsIdentity)
+                {
+                    _transform.TransformPoints(worldPoints);
+                }
+
+                var pts = DevicePoints(worldPoints);
                 var sr  = ToSrcPixelRect(srcRect, srcUnit, image);
-                ImageRenderer.RenderAffine(_target!, src, pts, sr, GetClipRect(), InterpolationMode, CompositingMode, imageAttr);
+                ImageRenderer.RenderAffine(_target!, src, pts, sr, GetClipRect(), InterpolationMode, CompositingMode, imageAttr, PixelOffsetIsHalf);
             }
             finally
             {
@@ -1523,8 +1977,28 @@ public void ResetClip()
 
         // Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬ DrawImage source-rect unit conversion Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬
 
+        private static void ThrowIfEmptyEllipseRect(RectangleF rect)
+        {
+            if (!(rect.Width > 0f) || !(rect.Height > 0f))
+                throw new ArgumentException("The width and height of the bounding rectangle must be greater than zero.", nameof(rect));
+        }
+
+        private static void ThrowIfWorldSourceUnit(GraphicsUnit srcUnit)
+        {
+            if (srcUnit == GraphicsUnit.World)
+                throw new ArgumentException("GraphicsUnit.World is not a valid unit for a source rectangle.", nameof(srcUnit));
+        }
+
+        private static bool IsWholeImage(Image image, RectangleF srcRect, GraphicsUnit srcUnit)
+        {
+            RectangleF pixels = ToSrcPixelRect(srcRect, srcUnit, image);
+            return Math.Abs(pixels.X) < 0.5f && Math.Abs(pixels.Y) < 0.5f
+                && Math.Abs(pixels.Width - image.Width) < 0.5f && Math.Abs(pixels.Height - image.Height) < 0.5f;
+        }
+
         private static RectangleF ToSrcPixelRect(RectangleF srcRect, GraphicsUnit srcUnit, Image src)
         {
+            ThrowIfWorldSourceUnit(srcUnit);
             if (srcUnit == GraphicsUnit.Pixel) return srcRect;
             float dpiX = src.HorizontalResolution;
             float dpiY = src.VerticalResolution;
@@ -1560,26 +2034,92 @@ public void ResetClip()
         }
 
         /// <summary>
+        /// Determines whether the specified point (in world coordinates) is visible: the pixel it falls on is inside the clipping region and the surface.
+        /// </summary>
+        /// <param name="point">The point to check.</param>
+        /// <returns>True if the point is visible; otherwise, false.</returns>
+        public bool IsVisible(PointF point) => IsVisible(point.X, point.Y);
+
+        /// <summary>
         /// Determines whether the specified point is visible within the clipping region.
         /// </summary>
         /// <param name="point">The point to check.</param>
         /// <returns>True if the point is visible; otherwise, false.</returns>
-        public bool IsVisible(PointF point)
+        public bool IsVisible(Point point) => IsVisible((float)point.X, (float)point.Y);
+
+        /// <summary>
+        /// Determines whether the specified point is visible within the clipping region.
+        /// </summary>
+        /// <param name="x">The X coordinate of the point.</param>
+        /// <param name="y">The Y coordinate of the point.</param>
+        /// <returns>True if the point is visible; otherwise, false.</returns>
+        public bool IsVisible(int x, int y) => IsVisible((float)x, (float)y);
+
+        /// <summary>
+        /// Determines whether the specified point is visible within the clipping region.
+        /// </summary>
+        /// <param name="x">The X coordinate of the point.</param>
+        /// <param name="y">The Y coordinate of the point.</param>
+        /// <returns>True if the point is visible; otherwise, false.</returns>
+        public bool IsVisible(float x, float y)
         {
             ThrowIfDisposed();
-            return _clip.IsVisible(point, this);
+            var p = new[] { new PointF(x, y) };
+            using (var m = WorldToClipSpace())
+                m.TransformPoints(p);
+            double px = Math.Floor((double)p[0].X + 0.5), py = Math.Floor((double)p[0].Y + 0.5);
+            if (!(px >= int.MinValue && px <= int.MaxValue && py >= int.MinValue && py <= int.MaxValue)) return false;
+            if (_device == null && (px < 0 || py < 0 || px >= Width || py >= Height)) return false;
+            return _clip.IsVisible((int)px, (int)py, null);
         }
 
         /// <summary>
-        /// Determines whether the specified rectangle is visible within the clipping region.
+        /// Determines whether any part of the specified rectangle (in world coordinates) is visible within the clipping region.
+        /// A rectangle with a negative size is the same rectangle with its corner at the other end.
         /// </summary>
         /// <param name="rect">The rectangle to check.</param>
         /// <returns>True if the rectangle is visible; otherwise, false.</returns>
         public bool IsVisible(RectangleF rect)
         {
             ThrowIfDisposed();
-            return _clip.IsVisible(rect, this);
+            // GDI+ takes a rectangle with a negative size as it is, which has no area, when nothing moves it (no world transform) and when it
+            // is rotated or sheared; a rectangle that is only moved or scaled is the same rectangle with its corner at the other end.
+            if ((rect.Width < 0f || rect.Height < 0f) && (HasNoWorldTransform || HasRotationOrShear)) return false;
+            using (var world = new Region(NormalizeRect(rect)))
+            using (var device = ToClipSpace(world))
+            {
+                var surface = _device == null ? new RectangleF(0f, 0f, Width, Height) : (RectangleF?)null;
+                if (surface.HasValue) device.Intersect(surface.Value);
+                return _clip.Overlaps(device);
+            }
         }
+
+        /// <summary>
+        /// Determines whether any part of the specified rectangle is visible within the clipping region.
+        /// </summary>
+        /// <param name="rect">The rectangle to check.</param>
+        /// <returns>True if the rectangle is visible; otherwise, false.</returns>
+        public bool IsVisible(Rectangle rect) => IsVisible(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height));
+
+        /// <summary>
+        /// Determines whether any part of the specified rectangle is visible within the clipping region.
+        /// </summary>
+        /// <param name="x">The X coordinate of the rectangle.</param>
+        /// <param name="y">The Y coordinate of the rectangle.</param>
+        /// <param name="width">The width of the rectangle.</param>
+        /// <param name="height">The height of the rectangle.</param>
+        /// <returns>True if the rectangle is visible; otherwise, false.</returns>
+        public bool IsVisible(float x, float y, float width, float height) => IsVisible(new RectangleF(x, y, width, height));
+
+        /// <summary>
+        /// Determines whether any part of the specified rectangle is visible within the clipping region.
+        /// </summary>
+        /// <param name="x">The X coordinate of the rectangle.</param>
+        /// <param name="y">The Y coordinate of the rectangle.</param>
+        /// <param name="width">The width of the rectangle.</param>
+        /// <param name="height">The height of the rectangle.</param>
+        /// <returns>True if the rectangle is visible; otherwise, false.</returns>
+        public bool IsVisible(int x, int y, int width, int height) => IsVisible(new RectangleF(x, y, width, height));
 
         // Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬ Virtual hooks for recording surfaces Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬
 
@@ -1609,11 +2149,26 @@ public void ResetClip()
         {
             if (_disposed) return;
             _disposed = true;
+            if (_target != null && _clipMask != null && ReferenceEquals(_target.ActiveClip, _clipMask))
+                _target.ActiveClip = null;
+            if (_target != null)
+                _target.BlendInLinearLight = false;
+            var openLayers = _layerRecords.Count;
+            DisposeLayers();
             _clip.Dispose();
             _transform.Dispose();
+            if (openLayers > 0)
+                throw new InvalidOperationException("The Graphics was disposed while " + openLayers + " layer(s) were still open: call EndLayer for every BeginLayer.");
         }
 
         private GraphicsState CreateState()
+        {
+            var state = NewState();
+            state.ClipMaskCache = CurrentMaskCache();
+            return state;
+        }
+
+        private GraphicsState NewState()
             => new GraphicsState(
                 _transform.Clone(),
                 _clip.Clone(),
@@ -1625,11 +2180,18 @@ public void ResetClip()
                 CompositingQuality,
                 PixelOffsetMode,
                 TextRenderingHint,
-                _renderingOrigin);
+                _renderingOrigin,
+                _textContrast);
 
         private void ApplyState(GraphicsState state)
         {
             ReplaceClip(state.Clip.Clone());
+            if (state.ClipMaskCache != null)
+            {
+                _maskCache = state.ClipMaskCache;
+                _maskCacheVersion = _clipVersion;
+            }
+
             _transform.Dispose();
             _transform = state.Transform.Clone();
             PageUnit = state.PageUnit;
@@ -1641,10 +2203,12 @@ public void ResetClip()
             PixelOffsetMode = state.PixelOffsetMode;
             TextRenderingHint = state.TextRenderingHint;
             _renderingOrigin = state.RenderingOrigin;
+            _textContrast = state.TextContrast;
         }
 
         private void ApplyClip(Region region, CombineMode mode)
         {
+            _clipVersion++;
             switch (mode)
             {
                 case CombineMode.Replace:
@@ -1674,22 +2238,62 @@ public void ResetClip()
         {
             _clip.Dispose();
             _clip = newClip;
+            _clipVersion++;
         }
+
+        // The bounds of the clip are handed to every drawing call. A clip that is more than a rectangle (a path, a union, an exclusion) is also given to the
+        // bitmap as a mask of its pixels, which the compositor honours; the mask is rebuilt only when the clip has changed.
+        private int _clipVersion;
+        private int _clipMaskVersion = -1;
+        private Rendering.ClipMask? _clipMask;
+
+        // the mask of the clip as it is now; a state that is saved keeps it, and restoring that state brings it back (the clip is the same then)
+        private Rendering.ClipMaskCache? _maskCache;
+        private int _maskCacheVersion = -1;
+
+        private Rendering.ClipMaskCache CurrentMaskCache()
+        {
+            if (_maskCache == null || _maskCacheVersion != _clipVersion)
+            {
+                _maskCache = new Rendering.ClipMaskCache();
+                _maskCacheVersion = _clipVersion;
+            }
+
+            return _maskCache;
+        }
+
+        private void SyncClipMask()
+        {
+            if (_target == null)
+                return;
+
+            if (_clipMaskVersion != _clipVersion || !ReferenceEquals(_clipMaskSource, _maskCache) || _maskCacheVersion != _clipVersion)
+            {
+                var cache = CurrentMaskCache();
+                if (!cache.Built || !ReferenceEquals(cache.Device, _device))
+                {
+                    var surfaceRoot = SurfaceClip().Root;
+                    cache.Mask = Rendering.ClipMask.IsPlain(surfaceRoot) ? null : Rendering.ClipMask.Build(surfaceRoot, _target.Width, _target.Height);
+                    cache.Device = _device;
+                    cache.Built = true;
+                }
+
+                _clipMask = cache.Mask;
+                _clipMaskSource = cache;
+                _clipMaskVersion = _clipVersion;
+            }
+
+            _target.ActiveClip = _clipMask;
+            _target.BlendInLinearLight = _compositingQuality == CompositingQuality.HighQuality || _compositingQuality == CompositingQuality.GammaCorrected;
+        }
+
+        private Rendering.ClipMaskCache? _clipMaskSource;
 
         private Rectangle? GetClipRect()
         {
-            var r = VisibleClipBounds;
-            if (r.IsEmpty) return Rectangle.Empty;
-
-            int x = Clamp((int)Math.Floor(r.X), 0, Width);
-            int y = Clamp((int)Math.Floor(r.Y), 0, Height);
-            int right = Clamp((int)Math.Ceiling(r.Right), 0, Width);
-            int bottom = Clamp((int)Math.Ceiling(r.Bottom), 0, Height);
-
-            if (right <= x || bottom <= y)
-                return Rectangle.Empty;
-
-            return Rectangle.FromLTRB(x, y, right, bottom);
+            SyncClipMask();
+            var surface = _device == null ? new Rectangle(0, 0, Width, Height) : new Rectangle(0, 0, _target!.Width, _target.Height);
+            return (_device == null ? _clip : SurfaceClip()).PixelRectangle(surface);
         }
 
         private float ToPixels(float value, GraphicsUnit unit)
@@ -1832,6 +2436,56 @@ public void ResetClip()
             => DrawStringCore(s, font, brush, layoutRect, format);
 
         /// <summary>
+        /// Draws the text with an advance for every character, as the <c>dx</c> array of a text record gives them: the first character starts at the left of
+        /// <paramref name="layoutRect"/>, the line at its top, and every next character <c>advances[i]</c> (in the current page units) after the one before it. The text is not wrapped, aligned or trimmed.
+        /// </summary>
+        /// <param name="s">The text to draw.</param>
+        /// <param name="font">The font to draw with.</param>
+        /// <param name="brush">The brush to draw the text with.</param>
+        /// <param name="layoutRect">Where the line starts (its left and top).</param>
+        /// <param name="format">The string format, of which only the flags that are about the shape of the text are used, or null.</param>
+        /// <param name="advances">The advance of every character; one entry for every character of <paramref name="s"/>.</param>
+        /// <remarks>Experimental: the surface may change before it is declared stable.</remarks>
+        /// <exception cref="ArgumentException"><paramref name="advances"/> has not one entry for every character of <paramref name="s"/>.</exception>
+        public void DrawString(string s, Text.Font font, Brush brush, RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances)
+        {
+            if (s == null) throw new ArgumentNullException(nameof(s));
+            if (advances == null) throw new ArgumentNullException(nameof(advances));
+            if (advances.Count != s.Length) throw new ArgumentException("The advances need one entry for every character of the text.", nameof(advances));
+            DrawStringCore(s, font, brush, layoutRect, format, advances);
+        }
+
+        /// <summary>
+        /// Draws text with an advance for every character. The default draws every character that is not white space on its own, one advance after the other; a surface that can
+        /// keep the string and the advances together (a recording, a metafile) overrides it.
+        /// </summary>
+        /// <remarks>Experimental: the surface may change before it is declared stable.</remarks>
+        protected virtual void DrawStringCore(string s, Text.Font font, Brush brush, RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances)
+        {
+            ThrowIfDisposed();
+            if (string.IsNullOrEmpty(s)) return;
+            if (font == null) throw new ArgumentNullException(nameof(font));
+            if (brush == null) throw new ArgumentNullException(nameof(brush));
+
+            using var single = format == null ? new StringFormat(StringFormat.GenericTypographic) : new StringFormat(format);
+            single.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            single.Alignment = StringAlignment.Near;
+            single.LineAlignment = StringAlignment.Near;
+            float x = layoutRect.X;
+            float width = Math.Max(layoutRect.Width, 1e5f);
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (!char.IsWhiteSpace(s[i]))
+                {
+                    int length = char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? 2 : 1;
+                    DrawStringCore(s.Substring(i, length), font, brush, new RectangleF(x, layoutRect.Y, width, layoutRect.Height), single);
+                }
+
+                x += advances[i];
+            }
+        }
+
+        /// <summary>
         /// Draws text using the supplied string, font, brush, and layout rectangle.
         /// </summary>
         protected virtual void DrawStringCore(
@@ -1850,14 +2504,54 @@ public void ResetClip()
             var richOptions = new RichTextOptions(font.FontFamily, font.Size, font.Style)
             {
                 Unit = font.Unit,
-                Fallback = FontFallback ?? FontFallbackChain.CreateDefault(),
+                Fallback = FontFallback ?? FontFallbackChain.Shared,
             };
-            var lines = RunSegmenter.Segment(s, font, richOptions, format ?? StringFormat.GenericDefault,
-                                             richOptions.Fallback);
-            var richLines = TextLayoutEngine.Layout(lines, pixelRect, format, DpiX, DpiY);
+            StringFormat drawFormat = format ?? StringFormat.GenericDefault;
+            var lines = RunSegmenter.Segment(s, font, richOptions, drawFormat, richOptions.Fallback, gdiPlusParagraphDirection: true);
+
+            // GDI+ keeps 1/6 em clear at both sides of the layout rectangle (and 1/8 em of height for the alignment of the block) unless the format is
+            // typographic; the lines break against the rectangle without that padding, with advances 3 % wider than the glyphs are drawn at.
+            bool typographic = drawFormat.IsTypographic;
+            float em = TextLayoutEngine.FontSizeToPixels(font.Size, font.Unit, DpiY);
+            RectangleF laid = pixelRect;
+            if (!typographic)
+            {
+                float pad = em / 6f;
+                laid.X += pad;
+                if (laid.Width > 0f)
+                    laid.Width = Math.Max(0.01f, laid.Width - 2f * pad);
+                if (drawFormat.LineAlignment != StringAlignment.Near && laid.Height > 0f)
+                    laid.Height = Math.Max(0.01f, laid.Height - em / 8f);
+            }
+
+            var richLines = TextLayoutEngine.Layout(lines, laid, format, DpiX, DpiY, gdiPlusBreaking: !typographic);
             if (richLines.Count == 0) return;
 
-            RenderMultiRunLines(richLines, brush, format ?? StringFormat.GenericDefault);
+            richLines = StringBoxFitter.Fit(s, richLines, pixelRect, laid, drawFormat, (text, rect) =>
+            {
+                using var single = new StringFormat(drawFormat) { Trimming = StringTrimming.None, LineAlignment = StringAlignment.Near };
+                single.FormatFlags |= StringFormatFlags.NoWrap;
+                var oneRuns = RunSegmenter.Segment(text, font, richOptions, single, richOptions.Fallback, gdiPlusParagraphDirection: true);
+                var one = TextLayoutEngine.Layout(oneRuns, rect, single, DpiX, DpiY, gdiPlusBreaking: !typographic);
+                return one.Count > 0 ? one[0] : null;
+            }, out bool clip);
+
+            if (!clip)
+            {
+                RenderMultiRunLines(richLines, brush, drawFormat);
+                return;
+            }
+
+            GraphicsState saved = Save();
+            try
+            {
+                IntersectClip(layoutRect);
+                RenderMultiRunLines(richLines, brush, drawFormat);
+            }
+            finally
+            {
+                Restore(saved);
+            }
         }
 
         // Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬ DrawStringOnPath overloads Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬Ă˘â€ťâ‚¬
@@ -1944,6 +2638,16 @@ public void ResetClip()
         /// <param name="font">The font to measure with.</param>
         /// <param name="width">The maximum width in pixels.</param>
         /// <returns>The size of the text in pixels.</returns>
+        public SizeF MeasureString(string text, Text.Font font, int width, StringFormat? format)
+            => MeasureString(text, font, new SizeF(width, 999999f), format);
+
+        /// <summary>
+        /// Measures the specified text when drawn with the specified font within the specified width.
+        /// </summary>
+        /// <param name="text">The text to measure.</param>
+        /// <param name="font">The font to measure with.</param>
+        /// <param name="width">The maximum width of the layout area in the current page units.</param>
+        /// <returns>The size of the text in pixels.</returns>
         public SizeF MeasureString(string text, Text.Font font, int width)
             => MeasureStringCore(text, font,
                 new RectangleF(0f, 0f, width, float.MaxValue / 2f),
@@ -1979,6 +2683,35 @@ public void ResetClip()
                 format);
 
         /// <summary>
+        /// Measures text in a layout area and reports how much of it fits, the way System.Drawing's overload with <c>charactersFitted</c> and <c>linesFilled</c> does.
+        /// </summary>
+        /// <param name="text">The text to measure.</param>
+        /// <param name="font">The font to measure with.</param>
+        /// <param name="layoutArea">The layout area in the current page units.</param>
+        /// <param name="format">The string format, or null for default.</param>
+        /// <param name="charactersFitted">The number of characters in the lines that are shown, including the line breaks and the spaces that end a wrapped line.</param>
+        /// <param name="linesFilled">The number of lines that are shown.</param>
+        /// <returns>The size of the text in pixels.</returns>
+        public SizeF MeasureString(string text, Text.Font font, SizeF layoutArea, StringFormat? format, out int charactersFitted, out int linesFilled)
+        {
+            if (font == null) throw new ArgumentNullException(nameof(font));
+            charactersFitted = 0;
+            linesFilled = 0;
+            if (string.IsNullOrEmpty(text)) return SizeF.Empty;
+
+            float width = ToPixels(layoutArea.Width, PageUnit);
+            float height = ToPixels(layoutArea.Height, PageUnit);
+            if (GdiPlusTextMeasurer.CanMeasure(format))
+                return GdiPlusTextMeasurer.Measure(text, font, width, height, format, DpiX, DpiY, out charactersFitted, out linesFilled, FontFallback ?? FontFallbackChain.Shared);
+
+            SizeF size = MeasureStringCore(text, font, new RectangleF(0f, 0f, width, height), format);
+            var lines = TextLayoutEngine.Layout(text, font, new RectangleF(0f, 0f, width, height), format, DpiX, DpiY);
+            linesFilled = lines.Count;
+            charactersFitted = text.Length;
+            return size;
+        }
+
+        /// <summary>
         /// Measures the specified text when drawn with the specified font at the specified origin and format.
         /// </summary>
         /// <param name="text">The text to measure.</param>
@@ -2007,6 +2740,9 @@ public void ResetClip()
         {
             if (string.IsNullOrEmpty(text)) return SizeF.Empty;
             if (font == null) throw new ArgumentNullException(nameof(font));
+
+            if (GdiPlusTextMeasurer.CanMeasure(format))
+                return GdiPlusTextMeasurer.Measure(text, font, pixelRect.Width, pixelRect.Height, format, DpiX, DpiY, out _, out _, FontFallback ?? FontFallbackChain.Shared);
 
             var lines = TextLayoutEngine.Layout(text, font, pixelRect, format, DpiX, DpiY);
             if (lines.Count == 0) return SizeF.Empty;
@@ -2093,6 +2829,32 @@ public void ResetClip()
         /// smoothed: the antialiasing hints smooth them and the single-bit hints do not, whatever the
         /// <see cref="SmoothingMode"/> is. <see cref="TextRenderingHint.SystemDefault"/> follows the smoothing mode.
         /// </summary>
+        /// <summary>
+        /// Draws a colour glyph (an emoji of a font with COLR layers) as its stack of layers, each in its palette colour; the colour of the text
+        /// stands for the layers that ask for the foreground colour. False when the glyph has no layers, and the caller draws its outline.
+        /// </summary>
+        private bool FillColorGlyph(Font.Ttf.Tables.TtfColorTable table, SolidBrush brush, GlyphOutlineRenderer renderer, GlyphRasterizer rasterizer,
+                                    Font.Glyphs.GlyphId gid, float emScale, float x, float y)
+        {
+            if (!(gid is Font.Glyphs.GlyphUInt32Id id) || !table.TryGetLayers((int)id.Value, out int first, out int count))
+                return false;
+
+            for (int k = 0; k < count; k++)
+            {
+                table.GetLayer(first + k, out int layerGlyph, out int paletteIndex);
+                Color color = brush.Color;
+                if (paletteIndex != Font.Ttf.Tables.TtfColorTable.ForegroundColor && table.TryGetColor(paletteIndex, out uint argb))
+                    color = Color.FromArgb((int)((argb >> 24) * brush.Color.A / 255), (int)(argb >> 16 & 0xFF), (int)(argb >> 8 & 0xFF), (int)(argb & 0xFF));
+
+                using var layerPath = rasterizer.RenderGlyph(renderer, new Font.Glyphs.GlyphUInt32Id((uint)layerGlyph), emScale, x, y);
+                if (layerPath.PointCount == 0)
+                    continue;
+                using var layerBrush = new SolidBrush(color);
+                FillTextPath(layerBrush, layerPath);
+            }
+            return true;
+        }
+
         private void FillTextPath(Brush brush, GraphicsPath path)
         {
             SmoothingMode saved = _smoothingMode;
@@ -2111,10 +2873,12 @@ public void ResetClip()
 
             try
             {
+                _glyphFill = true;
                 FillPath(brush, path);
             }
             finally
             {
+                _glyphFill = false;
                 _smoothingMode = saved;
             }
         }
@@ -2128,14 +2892,65 @@ public void ResetClip()
             var rendererCache = new Dictionary<IFont,
                 (GlyphOutlineRenderer renderer, GlyphRasterizer rasterizer)>();
 
+            // every hint except plain AntiAlias puts the text on whole pixels, so that the pixels of a label do not depend on where it is placed
+            bool gridFit = _textRenderingHint != TextRenderingHint.AntiAlias;
+
+            // whether the glyphs are filled with anti-aliasing: what FillTextPath does with the hint
+            bool textAntiAlias;
+            switch (_textRenderingHint)
+            {
+                case TextRenderingHint.AntiAlias:
+                case TextRenderingHint.AntiAliasGridFit:
+                case TextRenderingHint.ClearTypeGridFit:
+                    textAntiAlias = true;
+                    break;
+                case TextRenderingHint.SingleBitPerPixel:
+                case TextRenderingHint.SingleBitPerPixelGridFit:
+                    textAntiAlias = false;
+                    break;
+                default:
+                    textAntiAlias = _smoothingMode == SmoothingMode.AntiAlias || _smoothingMode == SmoothingMode.HighQuality;
+                    break;
+            }
+
+            // only a plain shift of the page keeps the pixel rows of the text rows: with a scale or a rotation the baseline stays where it is
+            float baselineShift = 0f, columnShift = 0f;
+            if (gridFit)
+            {
+                using var surface = SurfaceTransform();
+                float[] e = surface.Elements;
+                if (Math.Abs(e[0] - 1f) < 1e-4f && Math.Abs(e[3] - 1f) < 1e-4f && Math.Abs(e[1]) < 1e-4f && Math.Abs(e[2]) < 1e-4f)
+                    { baselineShift = e[5]; columnShift = e[4]; }
+                else
+                    gridFit = false;
+            }
+
+            // text that keeps its exact position (the AntiAlias hint) is still cached when the page is only shifted: the glyph is kept at each of the
+            // sample positions inside a pixel (eighths across, quarters down), which is the resolution of the rasterizer
+            float subPixelX = 0f, subPixelY = 0f;
+            bool subPixel = false;
+            if (!gridFit && _textRenderingHint == TextRenderingHint.AntiAlias)
+            {
+                using var surface = SurfaceTransform();
+                float[] e = surface.Elements;
+                if (Math.Abs(e[0] - 1f) < 1e-4f && Math.Abs(e[3] - 1f) < 1e-4f && Math.Abs(e[1]) < 1e-4f && Math.Abs(e[2]) < 1e-4f)
+                    { subPixel = true; subPixelX = e[4]; subPixelY = e[5]; }
+            }
+
             foreach (var line in lines)
             {
                 int visibleCharacterIndex = 0;
                 int visibleCharacterCount = 0;
                 foreach (var countRun in line.Runs)
-                    foreach (char countChar in countRun.Text)
-                        if (countChar != '\t' && countChar != '\r' && countChar != '\n')
+                {
+                    var countFace = countRun.Font.FontFamily.GetFontFace(countRun.Font.Style);
+                    for (int countIndex = 0; countIndex < countRun.Text.Length; countIndex++)
+                    {
+                        char countChar = countRun.Text[countIndex];
+                        if (countChar != '\t' && countChar != '\r' && countChar != '\n' && !TextLayoutEngine.IsClusterTail(countRun.Text, countIndex, countFace))
                             visibleCharacterCount++;
+                    }
+                }
 
                 foreach (var run in line.Runs)
                 {
@@ -2159,29 +2974,58 @@ public void ResetClip()
                     var brush = run.Brush ?? defaultBrush;
                     float curX = run.X;
 
-                    foreach (char c in run.Text)
+                    // a font with colour glyphs (the emoji fonts) draws them in their own colours when the text has a solid colour
+                    var colorFont = fontFace as Font.Ttf.TtfFont;
+                    var solidBrush = colorFont != null && HasColorGlyphs(colorFont) ? brush as SolidBrush : null;
+
+                    // a solid colour on whole pixels is blended from the cached coverage of each glyph (the result of filling the outline)
+                    var maskBrush = (gridFit || subPixel) && !GlyphMasksDisabled && _layerFrame == null && PaintsPixels && CompositingMode == CompositingMode.SourceOver ? brush as SolidBrush : null;
+
+                    string visual = TextLayoutEngine.VisualOrder(run.Text, run.IsRTL);
+                    for (int vi = 0; vi < visual.Length; vi++)
                     {
+                        char c = visual[vi];
                         if (c == '\t' || c == '\r' || c == '\n') continue;
 
-                        char renderChar = c;
+                        // a surrogate pair is one glyph: the high half draws it and takes the advance, the low half does neither
+                        bool pairTail = TextLayoutEngine.IsClusterTail(visual, vi, fontFace);
+                        uint renderPoint = TextLayoutEngine.CodePointAt(visual, vi);
                         char mirrored = c;
-                        if (run.IsRTL && BidiMirroring.TryGetMirror(c, out mirrored))
-                            renderChar = mirrored;
+                        if (run.IsRTL && renderPoint <= 0xFFFF && BidiMirroring.TryGetMirror(c, out mirrored))
+                            renderPoint = mirrored;
 
-                        var gid = fontFace.Encoding.DecodeToGid(renderChar);
+                        var gid = pairTail || TextLayoutEngine.IsZeroWidth(c) || TextLayoutEngine.IsTagCharacter(renderPoint) ? null : TextLayoutEngine.GlyphAt(visual, vi, fontFace, renderPoint);
                         if (gid != null)
                         {
-                            using var glyphPath = rasterizer.RenderGlyph(
-                                renderer, gid, emScale, curX, run.Baseline);
-                            if (glyphPath.PointCount > 0)
-                                FillTextPath(brush, glyphPath);
+                            float glyphX = gridFit ? (float)Math.Round(run.X + columnShift) - columnShift + (float)Math.Round(curX - run.X) : curX;
+                            float glyphY = gridFit ? (float)Math.Round(run.Baseline + baselineShift) - baselineShift : run.Baseline;
+                            // an emoji sequence the font arranges from several glyphs (a family) is drawn glyph by glyph
+                            var sequenceRun = TextLayoutEngine.RunAt(visual, vi, fontFace);
+                            int pieces = sequenceRun != null ? sequenceRun.Glyphs.Length : 1;
+                            for (int piece = 0; piece < pieces; piece++)
+                            {
+                                var pieceId = sequenceRun != null ? new DRIT.Drawing.Font.Glyphs.GlyphUInt32Id((uint)sequenceRun.Glyphs[piece]) : gid;
+                                float pieceX = sequenceRun != null ? glyphX + sequenceRun.X[piece] * emScale : glyphX;
+                                float pieceY = sequenceRun != null ? glyphY - sequenceRun.Y[piece] * emScale : glyphY;
+                                if (solidBrush == null || !TryDrawColorGlyph(colorFont!, solidBrush, renderer, rasterizer, pieceId, emScale, emPixels, pieceX, pieceY, gridFit))
+                                {
+                                    if (maskBrush != null && TryBlitGlyph(fontFace, renderer, rasterizer, pieceId, emScale, pieceX, pieceY, gridFit ? columnShift : subPixelX, gridFit ? baselineShift : subPixelY, maskBrush.Color, textAntiAlias, subPixel))
+                                        continue;
+
+                                    using var glyphPath = rasterizer.RenderGlyph(renderer, pieceId, emScale, pieceX, pieceY);
+                                    if (glyphPath.PointCount > 0)
+                                        FillTextPath(brush, glyphPath);
+                                }
+                            }
                         }
 
-                        curX += TextLayoutEngine.GetCharAdvance(c, curX - run.X,
+                        curX += TextLayoutEngine.GetAdvanceAt(visual, vi, curX - run.X,
                             fontFace, emScale, fallbackW,
                             firstTabOffset, tabStops, emPixels);
                         if (c == ' ')
                             curX += line.ExtraSpaceSpacing;
+                        if (pairTail)
+                            continue;
                         if (visibleCharacterIndex < visibleCharacterCount - 1)
                             curX += line.ExtraCharacterSpacing;
                         visibleCharacterIndex++;

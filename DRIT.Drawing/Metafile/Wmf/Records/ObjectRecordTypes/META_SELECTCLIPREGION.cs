@@ -15,6 +15,11 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.ObjectRecordTypes
         /// </summary>
         public ushort Region;
 
+        public META_SELECTCLIPREGION()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_SELECTCLIPREGION;
+        }
+
         public override void Read(BinaryReader reader)
         {
             this.Region = reader.ReadUInt16();

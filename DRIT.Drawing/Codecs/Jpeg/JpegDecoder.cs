@@ -15,6 +15,18 @@ namespace DRIT.Drawing.Codecs.Jpeg
         private readonly HuffmanTable?[] _acTables = new HuffmanTable[4];
 
         private FrameHeader? _frame;
+
+        /// <summary>The reduced-size request of this decode (from <c>ImageLoadOptions</c>), or null for the size of the file.</summary>
+        internal ReducedDecode? Reduced { get; set; }
+
+        /// <summary>Subsampled chroma is repeated instead of smoothed (what libtiff does for old-style JPEG in TIFF, which reads the raw samples).</summary>
+        internal bool ReplicateChroma { get; set; }
+
+        /// <summary>Tests: keep all 64 coefficients of a progressive frame even when the decode is reduced (the reference the dropping is checked against).</summary>
+        internal bool KeepAllCoefficients { get; set; }
+
+        private int _blockSize = 8;
+        private FrameHeader? _reducedFrame;
         private JfifHeader? _jfif;
         private int _adobeTransform = -1;
         private int _restartInterval;
@@ -22,11 +34,30 @@ namespace DRIT.Drawing.Codecs.Jpeg
         private bool _sawFrame;
         private bool _sawScan;
         private bool _sawExifApp1;
+        private byte[]? _exifPayload;
+        private byte[]? _xmpPayload;
+        private readonly List<ExtendedXmp.Piece> _xmpPieces = new List<ExtendedXmp.Piece>();
+        private byte[]? _iptcPayload;
+        private readonly SortedDictionary<int, byte[]> _iccChunks = new SortedDictionary<int, byte[]>();
         private bool _strict;
+        private readonly List<string> _warnings = new List<string>();
         private int[][]? _progression;     // per component: Al last used for each coefficient, -1 = not coded yet
         private readonly bool[] _definedQuantTables = new bool[4];
         private readonly bool[] _definedDcTables = new bool[4];
         private readonly bool[] _definedAcTables = new bool[4];
+
+        /// <summary>
+        /// The stream is a tables-only stream joined to an abbreviated image stream (TIFF JPEGTables and a strip): the image
+        /// stream may then redefine a table the tables-only stream defined (ITU T.81 B.5), so strict checking does not
+        /// treat a second definition before the first scan as an error.
+        /// </summary>
+        internal bool FollowsTablesOnlyStream { get; set; }
+
+        private const string TruncatedScanWarning =
+            "A scan of the progressive JPEG ends early; the picture shows the data that arrived, so it has less detail than the file was meant to hold.";
+
+        /// <summary>What was decoded past in lenient mode (a scan or the end marker missing), for <see cref="Bitmap.DecodeWarnings"/>.</summary>
+        internal IReadOnlyList<string> Warnings => _warnings;
 
         public Bitmap Decode(Stream stream)
         {
@@ -53,6 +84,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 catch (EndOfStreamException) when (!_strict && _sawScan)
                 {
                     // The stream ended after at least one scan without an EOI marker; treat it as the end.
+                    _warnings.Add("The JPEG ends before its end-of-image marker; scans may be missing, so the picture may have less detail than the file was meant to hold.");
                     marker = JpegMarker.EOI;
                     payload = Array.Empty<byte>();
                 }
@@ -94,6 +126,17 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         break;
 
                     case JpegMarker.APP1:
+                        // The first Exif block supplies the descriptive property items (orientation, description, ...).
+                        if (_exifPayload == null && HasPrefix(payload, "Exif\0\0"))
+                            _exifPayload = payload;
+                        else if (_xmpPayload == null && HasPrefix(payload, "http://ns.adobe.com/xap/1.0/\0"))
+                            _xmpPayload = payload;
+                        else if (HasPrefix(payload, ExtendedXmp.ExtensionHeader) && _xmpPieces.Count < 1024)
+                        {
+                            ExtendedXmp.Piece? piece = ExtendedXmp.ReadPiece(payload);
+                            if (piece != null)
+                                _xmpPieces.Add(piece);
+                        }
                         // EXIF/XMP never influence the decoded pixels, so a damaged block is not a reason to
                         // refuse the image. Validation is a conformance check.
                         if (_strict)
@@ -105,7 +148,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         {
                             if (_strict && table.HasZeroCoefficient)
                                 throw new InvalidDataException("DQT coefficients must be non-zero.");
-                            if (_strict && !_sawScan && _definedQuantTables[table.Id])
+                            if (_strict && !_sawScan && !FollowsTablesOnlyStream && _definedQuantTables[table.Id])
                                 throw new InvalidDataException($"JPEG quantization table {table.Id} is defined more than once before the first scan.");
                             _definedQuantTables[table.Id] = true;
                             _quantTables[table.Id] = table;
@@ -116,7 +159,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         foreach (var table in HuffmanTable.ParseDht(payload, allowEmpty: !_strict))
                         {
                             bool[] defined = table.Class == 0 ? _definedDcTables : _definedAcTables;
-                            if (_strict && !_sawScan && defined[table.Id])
+                            if (_strict && !_sawScan && !FollowsTablesOnlyStream && defined[table.Id])
                                 throw new InvalidDataException($"JPEG Huffman table {table.Class}:{table.Id} is defined more than once before the first scan.");
                             defined[table.Id] = true;
                             if (table.Class == 0)
@@ -137,6 +180,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         if (_sawFrame || _sawScan)
                             throw new InvalidDataException("JPEG contains an unexpected second frame header.");
                         _frame = FrameHeader.Parse(marker, payload);
+                        ChooseBlockSize();
                         _sawFrame = true;
                         progressiveBuffer = null;
                         progressiveDecoder = null;
@@ -146,8 +190,13 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         if (_sawFrame || _sawScan)
                             throw new InvalidDataException("JPEG contains an unexpected second frame header.");
                         _frame = FrameHeader.Parse(marker, payload);
+                        ChooseBlockSize();
                         _sawFrame = true;
-                        progressiveBuffer = new CoefficientBuffer(_frame);
+                        // A reduced-size decode keeps only the coefficients that reach the output. Strict conformance mode reads every scan
+                        // so that the whole stream is checked.
+                        progressiveBuffer = new CoefficientBuffer(
+                            _frame,
+                            _strict || KeepAllCoefficients ? CoefficientLayout.Full : CoefficientLayout.For(_blockSize));
                         _progression = new int[_frame.Components.Length][];
                         for (int c = 0; c < _progression.Length; c++)
                         {
@@ -155,7 +204,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                             for (int k = 0; k < 64; k++)
                                 _progression[c][k] = -1;
                         }
-                        progressiveDecoder = new ProgressiveDecoder(_frame, _quantTables, _dcTables, _acTables);
+                        progressiveDecoder = new ProgressiveDecoder(_frame, _quantTables, _dcTables, _acTables) { BlockSize = _blockSize };
                         break;
 
                     case JpegMarker.SOS:
@@ -171,11 +220,30 @@ namespace DRIT.Drawing.Codecs.Jpeg
                             if (progressiveBuffer == null || progressiveDecoder == null)
                                 throw new InvalidDataException("Progressive decoder state is not initialized.");
 
-                            var scan = ScanHeader.Parse(payload);
-                            ValidateScanReferences(scan);
-                            ValidateProgressiveStructure(scan);
+                            ScanHeader scan;
+                            try
+                            {
+                                scan = ScanHeader.Parse(payload);
+                                ValidateScanReferences(scan);
+                                ValidateProgressiveStructure(scan);
+                            }
+                            catch (InvalidDataException ex) when (!_strict && progressiveScans.Count > 0)
+                            {
+                                // A damaged header of a later scan: the picture has the scans before it; this one is passed over.
+                                _warnings.Add("A progressive JPEG scan header is damaged (" + ex.Message.TrimEnd('.') + "); that scan was skipped.");
+                                reader.SkipEntropyData(MaxEntropySegments(_frame), true);
+                                break;
+                            }
                             if (_strict)
                                 ValidateProgression(scan);
+                            if (progressiveBuffer.Layout.OnlyDc && scan.Ss > 0)
+                            {
+                                // An eighth-size picture is the DC coefficients: the scans of the others are passed over.
+                                reader.SkipEntropyData(MaxEntropySegments(_frame), !_strict);
+                                progressiveScans.Add(scan);
+                                break;
+                            }
+
                             try
                             {
                                 byte[] entropyData = reader.ReadEntropyData(MaxEntropySegments(_frame), !_strict);
@@ -187,6 +255,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
                             }
                             catch (EndOfStreamException) when (!_strict)
                             {
+                                _warnings.Add(TruncatedScanWarning);
                                 // Compatibility mode preserves the historical behavior for
                                 // marker-terminated partial progressive JPEGs. Corpus probes
                                 // enable strict mode, so malformed corpus inputs cannot use
@@ -195,7 +264,13 @@ namespace DRIT.Drawing.Codecs.Jpeg
                             catch (InvalidDataException ex)
                                 when (!_strict && ex.InnerException is EndOfStreamException)
                             {
+                                _warnings.Add(TruncatedScanWarning);
                                 // ProgressiveDecoder adds scan context around entropy EOF.
+                            }
+                            catch (InvalidDataException ex) when (!_strict)
+                            {
+                                // Damaged entropy data: the scan is read as far as it goes and the later scans refine what there is.
+                                _warnings.Add("A progressive JPEG scan is damaged (" + ex.Message.TrimEnd('.') + "); the rest of that scan was skipped.");
                             }
                             progressiveScans.Add(scan);
                             break;
@@ -212,9 +287,12 @@ namespace DRIT.Drawing.Codecs.Jpeg
                                 throw new InvalidDataException("Progressive decoder state is not initialized.");
 
                             EntropyDecodeResult imageData = progressiveDecoder.BuildImageData(progressiveBuffer);
-                            Bitmap progressiveBitmap = BuildBitmap(_frame, imageData);
+                            Bitmap progressiveBitmap = BuildBitmap(_reducedFrame ?? _frame, imageData);
                             progressiveBitmap._rawFormat = ImageFormat.Jpeg;
-                            ApplyJfifDensity(progressiveBitmap, _jfif);
+                            ApplyDensity(progressiveBitmap, _jfif, _exifPayload);
+                            if (_exifPayload != null)
+                                ImageMetadata.ReadExif(_exifPayload, progressiveBitmap);
+                            AttachMetadata(progressiveBitmap);
                             return progressiveBitmap;
                         }
 
@@ -224,6 +302,15 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         break;
 
                     case JpegMarker.APP2:
+                        // "ICC_PROFILE\0", the number of this chunk and the count of chunks, then a piece of the profile
+                        if (payload.Length > 14 && HasPrefix(payload, "ICC_PROFILE\0") && payload[12] >= 1 && !_iccChunks.ContainsKey(payload[12]))
+                        {
+                            var piece = new byte[payload.Length - 14];
+                            Buffer.BlockCopy(payload, 14, piece, 0, piece.Length);
+                            _iccChunks[payload[12]] = piece;
+                        }
+                        break;
+
                     case JpegMarker.APP3:
                     case JpegMarker.APP4:
                     case JpegMarker.APP5:
@@ -234,8 +321,12 @@ namespace DRIT.Drawing.Codecs.Jpeg
                     case JpegMarker.APP10:
                     case JpegMarker.APP11:
                     case JpegMarker.APP12:
-                    case JpegMarker.APP13:
                     case JpegMarker.APP15:
+                        break;
+
+                    case JpegMarker.APP13:
+                        if (_iptcPayload == null && HasPrefix(payload, "Photoshop 3.0\0"))
+                            _iptcPayload = payload;
                         break;
 
                     default:
@@ -244,6 +335,78 @@ namespace DRIT.Drawing.Codecs.Jpeg
                             throw new InvalidDataException($"Unsupported or invalid JPEG marker 0x{(byte)marker:X2}.");
                         break;
                 }
+            }
+        }
+
+        /// <summary>
+        /// With a reduced-size request, picks the largest reduction (the blocks decoded at 4, 2 or 1 sample per edge instead of 8: a
+        /// half, a quarter or an eighth) that still gives at least the requested size, so the final resize only ever shrinks.
+        /// </summary>
+        private void ChooseBlockSize()
+        {
+            _blockSize = 8;
+            _reducedFrame = null;
+            if (Reduced == null || _frame == null)
+                return;
+
+            var (targetWidth, targetHeight) = Reduced.Options.TargetFor(_frame.Width, _frame.Height);
+            int scale = 1;
+            foreach (int candidate in new[] { 8, 4, 2 })
+            {
+                int w = (_frame.Width + candidate - 1) / candidate;
+                int h = (_frame.Height + candidate - 1) / candidate;
+                if (w >= targetWidth && h >= targetHeight)
+                {
+                    scale = candidate;
+                    break;
+                }
+            }
+
+            if (scale == 1)
+                return;
+            _blockSize = 8 / scale;
+            _reducedFrame = _frame.WithSize((_frame.Width + scale - 1) / scale, (_frame.Height + scale - 1) / scale);
+            Reduced.Scale = scale;
+            Reduced.FullWidth = _frame.Width;
+            Reduced.FullHeight = _frame.Height;
+        }
+
+        private void AttachMetadata(Bitmap bitmap)
+        {
+            if (_iccChunks.Count > 0)
+            {
+                using (var profile = new MemoryStream())
+                {
+                    foreach (byte[] piece in _iccChunks.Values)
+                        profile.Write(piece, 0, piece.Length);
+                    if (profile.Length >= 128)
+                        ImageMetadata.Add(bitmap, ImageMetadata.Item(ImageMetadata.IccProfile, ImageMetadata.TypeUndefined, profile.ToArray()));
+                }
+            }
+
+            // The XMP packet and the IPTC block are kept as property items, so that saving the image writes them again.
+            const string xmpHeader = "http://ns.adobe.com/xap/1.0/\0";
+            byte[]? xmpPacket = null;
+            if (_xmpPayload != null && _xmpPayload.Length > xmpHeader.Length)
+            {
+                xmpPacket = new byte[_xmpPayload.Length - xmpHeader.Length];
+                Buffer.BlockCopy(_xmpPayload, xmpHeader.Length, xmpPacket, 0, xmpPacket.Length);
+                if (_xmpPieces.Count > 0)
+                    xmpPacket = ExtendedXmp.Merge(xmpPacket, _xmpPieces) ?? xmpPacket;
+                ImageMetadata.Add(bitmap, ImageMetadata.Item(ImageMetadata.Xmp, ImageMetadata.TypeByte, xmpPacket));
+            }
+
+            byte[]? iim = _iptcPayload == null ? null : ImageMetadata.ExtractIptc(_iptcPayload);
+            if (iim != null && ImageMetadata.IsIptcBlock(iim))
+                ImageMetadata.Add(bitmap, ImageMetadata.Item(ImageMetadata.Iptc, ImageMetadata.TypeUndefined, iim));
+
+            try
+            {
+                bitmap._metadata = MetadataReader.FromJpeg(_exifPayload, xmpPacket, _iptcPayload);
+            }
+            catch (Exception ex) when (ex is IndexOutOfRangeException || ex is ArgumentException || ex is OverflowException || ex is InvalidDataException)
+            {
+                // metadata never decides whether the picture can be read
             }
         }
 
@@ -266,21 +429,26 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 _quantTables,
                 _dcTables,
                 _acTables,
-                _restartInterval);
+                _restartInterval) { BlockSize = _blockSize, Lenient = !_strict };
 
             IReadOnlyList<byte[]> entropySegments = reader.ReadEntropySegments(MaxEntropySegments(_frame), !_strict);
             if (_restartInterval == 0 && entropySegments.Count != 1)
                 throw new InvalidDataException("JPEG restart markers require a non-zero restart interval.");
+            entropyDecoder.SegmentMarkers = reader.SegmentMarkers;
             EntropyDecodeResult entropy = entropyDecoder.Decode(entropySegments);
+            _warnings.AddRange(entropyDecoder.Warnings);
             if (_strict)
             {
                 var (endMarker, _) = reader.ReadMarker();
                 if (endMarker != JpegMarker.EOI)
                     throw new InvalidDataException("Sequential JPEG scan was not terminated by EOI.");
             }
-            Bitmap bitmap = BuildBitmap(_frame, entropy);
+            Bitmap bitmap = BuildBitmap(_reducedFrame ?? _frame, entropy);
             bitmap._rawFormat = ImageFormat.Jpeg;
-            ApplyJfifDensity(bitmap, _jfif);
+            ApplyDensity(bitmap, _jfif, _exifPayload);
+            if (_exifPayload != null)
+                ImageMetadata.ReadExif(_exifPayload, bitmap);
+            AttachMetadata(bitmap);
             return bitmap;
         }
 
@@ -451,6 +619,9 @@ namespace DRIT.Drawing.Codecs.Jpeg
         {
             var bmp = new Bitmap(frame.Width, frame.Height, PixelFormat.Format32bppArgb);
 
+            // libjpeg smooths subsampled chroma (a triangle filter) unless the blocks are decoded at one sample per edge, where
+            // the smoothing would only blur samples that already are an average of eight.
+            bool fancyUpsampling = _blockSize > 1 && !ReplicateChroma;
             int componentCount = frame.Components.Length;
             if (componentCount == 1)
             {
@@ -464,7 +635,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
                     c.HSampling,
                     c.VSampling,
                     entropy.MaxHorizontalSampling,
-                    entropy.MaxVerticalSampling);
+                    entropy.MaxVerticalSampling,
+                    fancyUpsampling);
 
                 for (int y = 0; y < frame.Height; y++)
                 {
@@ -499,7 +671,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
                         frameComponent.HSampling,
                         frameComponent.VSampling,
                         entropy.MaxHorizontalSampling,
-                        entropy.MaxVerticalSampling);
+                        entropy.MaxVerticalSampling,
+                        fancyUpsampling);
                 }
 
                 for (var y = 0; y < frame.Height; y++)
@@ -551,9 +724,9 @@ namespace DRIT.Drawing.Codecs.Jpeg
             bool hasStandardIds = HasComponentId(frame, 1) && HasComponentId(frame, 2) && HasComponentId(frame, 3);
             if (IsRgbColorSpace(frame))
             {
-                byte[] red = Upsample(frame, entropy, 0, frame.Width, frame.Height);
-                byte[] green = Upsample(frame, entropy, 1, frame.Width, frame.Height);
-                byte[] blue = Upsample(frame, entropy, 2, frame.Width, frame.Height);
+                byte[] red = Upsample(frame, entropy, 0, frame.Width, frame.Height, fancyUpsampling);
+                byte[] green = Upsample(frame, entropy, 1, frame.Width, frame.Height, fancyUpsampling);
+                byte[] blue = Upsample(frame, entropy, 2, frame.Width, frame.Height, fancyUpsampling);
                 for (int y = 0; y < frame.Height; y++)
                 {
                     int srcRow = y * frame.Width;
@@ -574,9 +747,9 @@ namespace DRIT.Drawing.Codecs.Jpeg
             int cbIndex = hasStandardIds ? ResolveComponentIndex(frame, 2, 1) : 1;
             int crIndex = hasStandardIds ? ResolveComponentIndex(frame, 3, 2) : 2;
 
-            byte[] fullY = Upsample(frame, entropy, yIndex, frame.Width, frame.Height);
-            byte[] fullCb = Upsample(frame, entropy, cbIndex, frame.Width, frame.Height);
-            byte[] fullCr = Upsample(frame, entropy, crIndex, frame.Width, frame.Height);
+            byte[] fullY = Upsample(frame, entropy, yIndex, frame.Width, frame.Height, fancyUpsampling);
+            byte[] fullCb = Upsample(frame, entropy, cbIndex, frame.Width, frame.Height, fancyUpsampling);
+            byte[] fullCr = Upsample(frame, entropy, crIndex, frame.Width, frame.Height, fancyUpsampling);
 
             for (int y = 0; y < frame.Height; y++)
             {
@@ -598,7 +771,7 @@ namespace DRIT.Drawing.Codecs.Jpeg
             return bmp;
         }
 
-        private static byte[] Upsample(FrameHeader frame, EntropyDecodeResult entropy, int componentIndex, int width, int height)
+        private static byte[] Upsample(FrameHeader frame, EntropyDecodeResult entropy, int componentIndex, int width, int height, bool fancy)
         {
             var component = frame.Components[componentIndex];
             return UpsampleBuffer.UpsampleToFullResolution(
@@ -610,7 +783,8 @@ namespace DRIT.Drawing.Codecs.Jpeg
                 component.HSampling,
                 component.VSampling,
                 entropy.MaxHorizontalSampling,
-                entropy.MaxVerticalSampling);
+                entropy.MaxVerticalSampling,
+                fancy);
         }
 
         /// <summary>
@@ -646,6 +820,19 @@ namespace DRIT.Drawing.Codecs.Jpeg
             }
 
             return Math.Min(frame.Components.Length - 1, Math.Max(0, fallbackIndex));
+        }
+
+        // The Exif resolution (unit inch or centimetre) wins over the JFIF density, an axis at a time, as it does in GDI+; a JPEG without an
+        // Exif resolution has the JFIF density when that has a unit (a header that only gives the aspect ratio has none), else 96.
+        private static void ApplyDensity(Bitmap bmp, JfifHeader? jfif, byte[]? exif)
+        {
+            ApplyJfifDensity(bmp, jfif);
+            (float? X, float? Y)? resolution = exif == null ? null : ExifReader.ReadResolution(exif);
+            if (resolution != null)
+            {
+                if (resolution.Value.X != null) bmp._dpiX = resolution.Value.X.Value;
+                if (resolution.Value.Y != null) bmp._dpiY = resolution.Value.Y.Value;
+            }
         }
 
         private static void ApplyJfifDensity(Bitmap bmp, JfifHeader? jfif)

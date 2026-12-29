@@ -2,7 +2,6 @@ using DRIT.Drawing.Font.IO;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using SysEncoding = System.Text.Encoding;
 
 namespace DRIT.Drawing.Font.Ttf.Tables
@@ -164,11 +163,8 @@ namespace DRIT.Drawing.Font.Ttf.Tables
         {
             try
             {
-                using var input  = new MemoryStream(compressed);
-                using var gz     = new GZipStream(input, CompressionMode.Decompress);
-                using var output = new MemoryStream();
-                gz.CopyTo(output);
-                return output.ToArray();
+                // a document in a font is small; the limit stops a gzip bomb in an untrusted font
+                return DRIT.Drawing.Codecs.ZlibHelper.Gunzip(compressed, 256L * 1024 * 1024);
             }
             catch
             {

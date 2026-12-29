@@ -35,6 +35,17 @@ namespace DRIT.Drawing.Font.Core
         /// <inheritdoc/>
         public double TypoDescender { get; set; }
 
+        /// <summary>
+        /// Gets or sets the OS/2 <c>usWinAscent</c> value in design units, or 0 when the font has no OS/2 table. Windows
+        /// (and so System.Drawing) uses it as the cell ascent.
+        /// </summary>
+        public double WinAscent { get; set; }
+
+        /// <summary>
+        /// Gets or sets the OS/2 <c>usWinDescent</c> value in design units (a positive number), or 0 when the font has no OS/2 table.
+        /// </summary>
+        public double WinDescent { get; set; }
+
         /// <inheritdoc/>
         public double LineGap { get; set; }
 

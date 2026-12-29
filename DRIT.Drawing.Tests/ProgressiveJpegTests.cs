@@ -33,6 +33,22 @@ namespace DRIT.Drawing.Tests
         }
 
         [TestMethod]
+        public void ProgressiveJpeg_DecodedToAnEighth_KeepsTheColour()
+        {
+            byte[] bytes = DecodeFixture(ProgressiveSolid16x16JpegBase64);
+            using var small = new Bitmap(new MemoryStream(bytes), new ImageLoadOptions { DecodePixelWidth = 2 });
+            Assert.AreEqual(2, small.Width);
+            Assert.AreEqual(2, small.Height);
+            Color c = small.GetPixel(1, 1);
+            Assert.IsTrue(Math.Abs(c.R - 190) <= 18 && Math.Abs(c.G - 80) <= 18 && Math.Abs(c.B - 50) <= 18, c.ToString());
+
+            using var gray = new Bitmap(new MemoryStream(DecodeFixture(ProgressiveGray16x16JpegBase64)), new ImageLoadOptions { DecodePixelWidth = 8 });
+            Assert.AreEqual(8, gray.Width);
+            Color g = gray.GetPixel(4, 4);
+            Assert.IsTrue(Math.Abs(g.R - g.G) <= 2 && Math.Abs(g.G - g.B) <= 2, g.ToString());
+        }
+
+        [TestMethod]
         public void ProgressiveJpeg_Decode_Grayscale_CenterPixelGray()
         {
             byte[] bytes = DecodeFixture(ProgressiveGray16x16JpegBase64);

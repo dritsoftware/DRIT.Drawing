@@ -13,7 +13,8 @@ namespace DRIT.Drawing.Codecs
     {
         /// <summary>True when the bitmap's format carries meaningful alpha.</summary>
         public static bool HasAlpha(Bitmap bmp)
-            => bmp._format == PixelFormat.Format32bppArgb || bmp._format == PixelFormat.Format32bppPArgb;
+            => bmp._format == PixelFormat.Format32bppArgb || bmp._format == PixelFormat.Format32bppPArgb
+            || bmp._format == PixelFormat.Format64bppArgb || bmp._format == PixelFormat.Format64bppPArgb;
 
         /// <summary>The bitmap as width x height x 4 bytes in B, G, R, A order with straight alpha.</summary>
         public static byte[] ToStraightBgra(Bitmap bmp)
@@ -74,6 +75,53 @@ namespace DRIT.Drawing.Codecs
                             result[dst + 1] = source[src + 1];
                             result[dst + 2] = source[src + 2];
                             result[dst + 3] = 255;
+                        }
+                    }
+                    break;
+
+                case PixelFormat.Format16bppGrayScale:
+                    // 16-bit words, little endian: the high byte is the 8-bit level.
+                    for (int y = 0; y < height; y++)
+                    {
+                        int src = y * stride, dst = y * width * 4;
+                        for (int x = 0; x < width; x++, src += 2, dst += 4)
+                        {
+                            result[dst] = result[dst + 1] = result[dst + 2] = source[src + 1];
+                            result[dst + 3] = 255;
+                        }
+                    }
+                    break;
+
+                case PixelFormat.Format48bppRgb:
+                    for (int y = 0; y < height; y++)
+                    {
+                        int src = y * stride, dst = y * width * 4;
+                        for (int x = 0; x < width; x++, src += 6, dst += 4)
+                        {
+                            result[dst] = source[src + 1];
+                            result[dst + 1] = source[src + 3];
+                            result[dst + 2] = source[src + 5];
+                            result[dst + 3] = 255;
+                        }
+                    }
+                    break;
+
+                case PixelFormat.Format64bppArgb:
+                case PixelFormat.Format64bppPArgb:
+                    for (int y = 0; y < height; y++)
+                    {
+                        int src = y * stride, dst = y * width * 4;
+                        for (int x = 0; x < width; x++, src += 8, dst += 4)
+                        {
+                            int alpha = source[src + 6] | (source[src + 7] << 8);
+                            result[dst + 3] = source[src + 7];
+                            for (int c = 0; c < 3; c++)
+                            {
+                                int word = source[src + 2 * c] | (source[src + 2 * c + 1] << 8);
+                                if (bmp._format == PixelFormat.Format64bppPArgb)
+                                    word = alpha == 0 ? 0 : Math.Min(65535, (int)(((long)word * 65535 + alpha / 2) / alpha));
+                                result[dst + c] = (byte)(word >> 8);
+                            }
                         }
                     }
                     break;

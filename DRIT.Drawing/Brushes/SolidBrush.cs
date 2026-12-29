@@ -35,8 +35,35 @@ namespace DRIT.Drawing.Brushes
             set
             {
                 CheckDisposed();
+                if (_readOnly)
+                    throw new System.ArgumentException("Brush is read-only and cannot be modified; use Clone() to get a brush that can.");
                 _color = value;
             }
+        }
+
+        private bool _readOnly;
+
+        /// <summary>
+        /// Gets a value indicating whether this brush is read-only: setting <see cref="Color"/> throws <see cref="System.ArgumentException"/> (as System.Drawing does for
+        /// <c>Brushes.Red</c>) and <see cref="Brush.Dispose()"/> does nothing, so the brush may be shared and used from several threads at once, as a frozen WPF brush can.
+        /// The brushes of the <see cref="Brushes"/> class are read-only.
+        /// </summary>
+        public bool IsReadOnly => _readOnly;
+
+        /// <summary>Returns a read-only copy of this brush, or this brush when it is read-only already (WPF: <c>Freeze</c>, on a copy).</summary>
+        /// <returns>A brush that cannot be modified or disposed.</returns>
+        public SolidBrush AsReadOnly()
+        {
+            if (_readOnly) return this;
+            CheckDisposed();
+            return new SolidBrush(_color) { _readOnly = true };
+        }
+
+        /// <inheritdoc/>
+        protected override void Dispose(bool disposing)
+        {
+            if (_readOnly) return;
+            base.Dispose(disposing);
         }
 
         /// <summary>

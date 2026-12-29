@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using DRIT.Drawing.Brushes;
 using DRIT.Drawing.Colors;
 using DRIT.Drawing.Drawing2D;
@@ -73,5 +74,13 @@ namespace DRIT.Drawing
                        GraphicsUnit srcUnit, ImageAttributes? attr);
         void DrawString(string s, Text.Font font, Brush brush,
                          RectangleF layoutRect, StringFormat? format);
+
+        /// <summary>Draws the characters one after the other, each <c>advances[i]</c> after the one before it, from the left and top of the rectangle, without wrapping.</summary>
+        void DrawString(string s, Text.Font font, Brush brush,
+                         RectangleF layoutRect, StringFormat? format, IReadOnlyList<float> advances);
+
+        // ── Layers (group opacity and opacity masks) ──
+        void BeginLayer(LayerOptions options);
+        void EndLayer();
     }
 }

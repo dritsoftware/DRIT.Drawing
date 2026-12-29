@@ -1,3 +1,4 @@
+using System;
 using DRIT.Drawing.Colors;
 using DRIT.Drawing.Drawing2D;
 
@@ -7,14 +8,20 @@ namespace DRIT.Drawing.Rendering
     {
         public static Color Sample(HatchBrush brush, int x, int y)
         {
-            bool fg = IsForeground(brush.HatchStyle, x, y);
-            return fg ? brush.ForegroundColor : brush.BackgroundColor;
+            // GDI+ draws three styles with soft edges, so a cell is a share of the foreground, not only on or off
+            int share = Share(GetPattern(brush.HatchStyle)[y & 7][x & 7]);
+            if (share == 255) return brush.ForegroundColor;
+            if (share == 0) return brush.BackgroundColor;
+            return Mix(brush.BackgroundColor, brush.ForegroundColor, share / 255.0);
         }
 
-        private static bool IsForeground(HatchStyle style, int x, int y)
+        // 'X' foreground, '.' background, and for the diagonal styles that GDI+ smooths: 'x' the core of a line (234 of 255), 'o' its flank (64 of 255)
+        private static int Share(char cell) => cell == 'X' ? 255 : cell == 'x' ? 234 : cell == 'o' ? 64 : 0;
+
+        private static Color Mix(Color back, Color fore, double share)
         {
-            string[] rows = GetPattern(style);
-            return rows[y & 7][x & 7] == 'X';
+            int Channel(int b, int f) => (int)Math.Round(b + (f - b) * share);
+            return Color.FromArgb(Channel(back.A, fore.A), Channel(back.R, fore.R), Channel(back.G, fore.G), Channel(back.B, fore.B));
         }
 
         private static string[] GetPattern(HatchStyle style)
@@ -44,13 +51,13 @@ namespace DRIT.Drawing.Rendering
                 case HatchStyle.Vertical:
                     return new[] { "X.......", "X.......", "X.......", "X.......", "X.......", "X.......", "X.......", "X......." };
                 case HatchStyle.ForwardDiagonal:
-                    return new[] { "X.......", ".X......", "..X.....", "...X....", "....X...", ".....X..", "......X.", ".......X" };
+                    return new[] { "xo.....o", "oxo.....", ".oxo....", "..oxo...", "...oxo..", "....oxo.", ".....oxo", "o.....ox" };
                 case HatchStyle.BackwardDiagonal:
-                    return new[] { ".......X", "......X.", ".....X..", "....X...", "...X....", "..X.....", ".X......", "X......." };
+                    return new[] { "o.....ox", ".....oxo", "....oxo.", "...oxo..", "..oxo...", ".oxo....", "oxo.....", "xo.....o" };
                 case HatchStyle.Cross:
                     return new[] { "XXXXXXXX", "X.......", "X.......", "X.......", "X.......", "X.......", "X.......", "X......." };
                 case HatchStyle.DiagonalCross:
-                    return new[] { "X......X", ".X....X.", "..X..X..", "...XX...", "...XX...", "..X..X..", ".X....X.", "X......X" };
+                    return new[] { "xo....ox", "oxo..oxo", ".oxooxo.", "..oxxo..", "..oxxo..", ".oxooxo.", "oxo..oxo", "xo....ox" };
                 case HatchStyle.Percent05:
                     return new[] { "X.......", "........", "........", "........", "....X...", "........", "........", "........" };
                 case HatchStyle.Percent10:
@@ -120,7 +127,7 @@ namespace DRIT.Drawing.Rendering
                 case HatchStyle.HorizontalBrick:
                     return new[] { "XXXXXXXX", "X.......", "X.......", "X.......", "XXXXXXXX", "....X...", "....X...", "....X..." };
                 case HatchStyle.Weave:
-                    return new[] { "X...X...", ".X.X.X..", "..X...X.", ".X...X.X", "X...X...", "...X.X..", "..X...X.", ".X.X.X.." };
+                    return new[] { "X...X...", ".X.X.X..", "..X...X.", ".X...X.X", "X...X...", "...X.X..", "..X...X.", ".X.X...X" };
                 case HatchStyle.Plaid:
                     return new[] { "X.X.X.X.", ".X.X.X.X", "X.X.X.X.", ".X.X.X.X", "XXXX....", "XXXX....", "XXXX....", "XXXX...." };
                 case HatchStyle.Divot:

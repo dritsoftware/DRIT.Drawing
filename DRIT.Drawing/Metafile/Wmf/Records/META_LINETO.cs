@@ -1,21 +1,32 @@
-﻿namespace DRIT.Drawing.Metafile.Wmf.Records
+namespace DRIT.Drawing.Metafile.Wmf.Records
 {
-    /// <summary>
-    ///     The META_LINETO record draws a line from the drawing position that is defined in the playback device context up to, but not including, the specified point.
-    /// </summary>
-    /// <remarks>
-    ///     2.3.3.10 META_LINETO Record
-    /// </remarks>
+    using System.IO;
+    using DRIT.Drawing.Metafile.Wmf.Enumerations;
+
+    /// <summary>Draws a line from the current position to a point (MS-WMF 2.3.3.10).</summary>
     internal class META_LINETO : Record
     {
-        /// <summary>
-        ///     Defines the vertical component of the drawing destination position, in logical units.
-        /// </summary>
+        /// <summary>The y coordinate of the end point.</summary>
         public short Y;
 
-        /// <summary>
-        ///     Defines the horizontal component of the drawing destination position, in logical units.
-        /// </summary>
+        /// <summary>The x coordinate of the end point.</summary>
         public short X;
+
+        public META_LINETO()
+        {
+            Header.RecordFunction = RecordType.META_LINETO;
+        }
+
+        public override void Read(BinaryReader reader)
+        {
+            Y = reader.ReadInt16();
+            X = reader.ReadInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(Y);
+            writer.Write(X);
+        }
     }
 }

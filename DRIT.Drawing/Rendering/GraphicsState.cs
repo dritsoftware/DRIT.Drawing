@@ -21,7 +21,8 @@ namespace DRIT.Drawing.Rendering
             CompositingQuality compositingQuality,
             PixelOffsetMode pixelOffsetMode,
             TextRenderingHint textRenderingHint,
-            Point renderingOrigin)
+            Point renderingOrigin,
+            int textContrast = 4)
         {
             Transform = transform;
             Clip = clip;
@@ -34,6 +35,7 @@ namespace DRIT.Drawing.Rendering
             PixelOffsetMode = pixelOffsetMode;
             TextRenderingHint = textRenderingHint;
             RenderingOrigin = renderingOrigin;
+            TextContrast = textContrast;
         }
 
         /// <summary>
@@ -90,5 +92,14 @@ namespace DRIT.Drawing.Rendering
         /// Gets the rendering origin point.
         /// </summary>
         internal Point RenderingOrigin { get; }
+
+        /// <summary>
+        /// Gets the text contrast value.
+        /// </summary>
+        internal int TextContrast { get; }
+
+        // Where the pixel mask of the clip is kept: restoring the state brings the mask back, so a picture that saves, draws one small thing and restores for every one
+        // of thousands of things does not rasterise the whole clip again for each of them.
+        internal ClipMaskCache? ClipMaskCache { get; set; }
     }
 }

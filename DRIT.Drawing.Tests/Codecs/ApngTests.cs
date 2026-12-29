@@ -164,7 +164,7 @@ namespace DRIT.Drawing.Tests.Codecs
         private static Bitmap DecodeBytes(byte[] bytes)
         {
             using var ms = new MemoryStream(bytes);
-            return new Bitmap(ms);
+            return new Bitmap(ms, ImageDecodeLimits.Default);
         }
 
         // ─────────────────────────────────────────────────────────────────────

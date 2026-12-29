@@ -43,6 +43,9 @@ namespace DRIT.Drawing.Vector.Svg
                 case PathGradientBrush pg:
                     return RegisterRadialGradient(pg);
 
+                case RadialGradientBrush rg:
+                    return RegisterRadialGradient(rg);
+
                 case HatchBrush hb:
                     return RegisterHatchPattern(hb);
 
@@ -86,6 +89,19 @@ namespace DRIT.Drawing.Vector.Svg
             return id;
         }
 
+        private string RegisterRadialGradient(RadialGradientBrush rg)
+        {
+            string key = "rg2:" + rg.CacheKey();
+            if (_byKey.TryGetValue(key, out var existing))
+                return existing.Id;
+
+            string id = "grad" + (++_gradientCounter);
+            var def = new SvgDef(id, SvgDefKind.RadialGradient, key, rg, null);
+            _byKey[key] = def;
+            _defs.Add(def);
+            return id;
+        }
+
         private string RegisterRadialGradient(PathGradientBrush pg)
         {
             string key = "rg:" + BuildRadialGradientKey(pg);
@@ -113,10 +129,52 @@ namespace DRIT.Drawing.Vector.Svg
             return id;
         }
 
+        private int _sceneDepth;
+
+        // A brush that holds a scene: the scene's own brushes and clips have to be defined as well, because its commands are written inside the pattern.
+        private string RegisterScenePattern(TextureBrush tb)
+        {
+            var matrixKey = new StringBuilder();
+            AppendMatrixKey(matrixKey, tb.Transform);
+            var box = tb.SceneViewbox;
+            string key = "scene:" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tb.Scene).ToString(CultureInfo.InvariantCulture)
+                       + ":" + tb.SceneVersion.ToString(CultureInfo.InvariantCulture)
+                       + ":" + box.X.ToString("R", CultureInfo.InvariantCulture) + "," + box.Y.ToString("R", CultureInfo.InvariantCulture)
+                       + "," + box.Width.ToString("R", CultureInfo.InvariantCulture) + "," + box.Height.ToString("R", CultureInfo.InvariantCulture)
+                       + ":" + (int)tb.WrapMode + ":" + matrixKey;
+            if (_byKey.TryGetValue(key, out var existing))
+                return existing.Id;
+
+            if (_sceneDepth >= 4)
+                throw new InvalidOperationException("A scene brush is used inside the scene it was made from.");
+
+            _sceneDepth++;
+            try
+            {
+                using (var collector = new SvgDefCollector(this, tb.Scene!.Width, tb.Scene.Height))
+                    VectorScenePlayer.Play(tb.Scene.Scene, collector);
+            }
+            finally
+            {
+                _sceneDepth--;
+            }
+
+            string id = "pat" + (++_patternCounter);
+            var def = new SvgDef(id, SvgDefKind.TexturePattern, key, tb, null);
+            _byKey[key] = def;
+            _defs.Add(def);
+            return id;
+        }
+
         private string RegisterTexturePattern(TextureBrush tb)
         {
+            if (tb.Scene != null)
+                return RegisterScenePattern(tb);
+
+            var matrixKey = new StringBuilder();
+            AppendMatrixKey(matrixKey, tb.Transform);
             string key = "tex:" + tb.Image.GetHashCode().ToString(CultureInfo.InvariantCulture)
-                       + ":" + (int)tb.WrapMode;
+                       + ":" + (int)tb.WrapMode + ":" + matrixKey;
             if (_byKey.TryGetValue(key, out var existing))
                 return existing.Id;
 
@@ -158,6 +216,15 @@ namespace DRIT.Drawing.Vector.Svg
             foreach (var c in pg.SurroundColors)
                 sb.Append(c.ToArgb().ToString("X8")).Append(',');
             sb.Append(pg.FocusScales.X).Append(',').Append(pg.FocusScales.Y).Append(';');
+            sb.Append((int)pg.WrapMode).Append(';');
+            var rectangle = pg.Rectangle;
+            sb.Append(rectangle.X).Append(',').Append(rectangle.Y).Append(',').Append(rectangle.Width).Append(',').Append(rectangle.Height).Append(';');
+            var colors = pg.InterpolationColors;
+            if (colors != null && colors.Colors.Length > 0)
+            {
+                for (int i = 0; i < colors.Colors.Length && i < colors.Positions.Length; i++)
+                    sb.Append(colors.Positions[i]).Append(':').Append(colors.Colors[i].ToArgb().ToString("X8")).Append(',');
+            }
             AppendMatrixKey(sb, pg.Transform);
             return sb.ToString();
         }
@@ -167,10 +234,7 @@ namespace DRIT.Drawing.Vector.Svg
             var sb = new StringBuilder();
             if (region != null)
             {
-                var scans = region.GetRegionScans(new Matrix());
-                sb.Append("r:").Append(scans.Length).Append(';');
-                foreach (var r in scans)
-                    sb.Append(r.X).Append(',').Append(r.Y).Append(',').Append(r.Width).Append(',').Append(r.Height).Append(';');
+                sb.Append("r:").Append(SvgClipTree.Key(region)).Append(';');
             }
             if (path != null)
             {

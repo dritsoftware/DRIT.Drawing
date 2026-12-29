@@ -25,6 +25,7 @@ using SolidBrush = DRIT.Drawing.Brushes.SolidBrush;
 using TextureBrush = DRIT.Drawing.Brushes.TextureBrush;
 using LinearGradientBrush = DRIT.Drawing.Drawing2D.LinearGradientBrush;
 using PathGradientBrush = DRIT.Drawing.Drawing2D.PathGradientBrush;
+using RadialGradientBrush = DRIT.Drawing.Drawing2D.RadialGradientBrush;
 using Color = DRIT.Drawing.Colors.Color;
 using DashStyle = DRIT.Drawing.Drawing2D.DashStyle;
 using EmfRecord = DRIT.Drawing.Metafile.Emf.Records.Record;
@@ -85,6 +86,18 @@ namespace DRIT.Drawing.Vector.Emf
         private uint _nextEmfPlusStackIndex = 1;
         private uint _currentPenHandle;
         private uint _currentBrushHandle;
+
+        // SaveDC saves the selected pen, brush and font and the background mode and RestoreDC brings them back, so what this class believes is selected must follow (a font that is
+        // believed selected after a RestoreDC that dropped it is never selected again, and the next text is drawn in the default font)
+        private readonly Stack<(uint Pen, uint Brush, uint Font, BackgroundMode? Background)> _selectedStack = new Stack<(uint, uint, uint, BackgroundMode?)>();
+
+        private void SaveSelected() => _selectedStack.Push((_currentPenHandle, _currentBrushHandle, _currentFontHandle, _currentBackgroundMode));
+
+        private void RestoreSelected()
+        {
+            if (_selectedStack.Count == 0) return;
+            (_currentPenHandle, _currentBrushHandle, _currentFontHandle, _currentBackgroundMode) = _selectedStack.Pop();
+        }
         private uint _currentFontHandle;
         private BackgroundMode? _currentBackgroundMode;
         private float _logicalCoordinateScale = 1f;
@@ -138,7 +151,7 @@ namespace DRIT.Drawing.Vector.Emf
                     CommentData = CreateInitialStateCommentData(
                         smoothingMode, interpolationMode, compositingMode,
                         compositingQuality, pixelOffsetMode, textRenderingHint,
-                        pageUnit, pageScale, renderingOrigin),
+                        pageUnit, pageScale, renderingOrigin, _logicalCoordinateScale != 1f),
                 });
             }
         }
@@ -152,7 +165,8 @@ namespace DRIT.Drawing.Vector.Emf
             TextRenderingHint textRenderingHint,
             GraphicsUnit pageUnit,
             float pageScale,
-            Point renderingOrigin)
+            Point renderingOrigin,
+            bool getDc)
         {
             return EmfPlusCommentWriter.CreateComment(writer =>
             {
@@ -171,7 +185,10 @@ namespace DRIT.Drawing.Vector.Emf
                 WriteEmfPlusStateRecord(writer, EmfPlusSetTextRenderingHint,
                     ToEmfPlusTextRenderingHint(textRenderingHint));
                 WriteEmfPlusStateRecord(writer, 0x401D, 0, CreatePointData(renderingOrigin));
-                WriteEmfPlusStateRecord(writer, EmfPlusGetDc, 0x0000);
+                if (getDc)
+                {
+                    WriteEmfPlusStateRecord(writer, EmfPlusGetDc, 0x0000);
+                }
             });
         }
 
@@ -183,7 +200,7 @@ namespace DRIT.Drawing.Vector.Emf
 
         private void WriteEmfPlusStateRecord(ushort type, ushort flags, byte[] data = null)
         {
-            if (!CanEmitEmfPlus || _logicalCoordinateScale == 1f) return;
+            if (!CanEmitEmfPlus) return;
 
             _records.Add(new EMR_COMMENT
             {
@@ -247,14 +264,14 @@ namespace DRIT.Drawing.Vector.Emf
                     CommentData = EmfPlusCommentWriter.CreateComment(
                         commentWriter => commentWriter.Write(stream.ToArray())),
                 });
-                WriteEmfPlusRecord(EmfPlusGetDc, 0);
+                GetDcAfterDrawing();
                 return true;
             }
 
             byte pathId = GetOrCreateEmfPlusPath(path, null, "draw");
             byte penId = GetOrCreateEmfPlusPen(pen);
             WriteEmfPlusRecord(EmfPlusDrawPath, pathId, BitConverter.GetBytes((uint)penId));
-            WriteEmfPlusRecord(EmfPlusGetDc, 0);
+            GetDcAfterDrawing();
             return true;
         }
 
@@ -275,23 +292,37 @@ namespace DRIT.Drawing.Vector.Emf
                     -1f / _emfPlusUnitsPerPixel, origin.X, origin.Y);
                 byte batchBrushId = GetOrCreateEmfPlusBrush(brush, writer);
                 byte batchPathId = GetOrCreateEmfPlusPath(path, fillMode, "fill", writer);
-                WriteEmfPlusRecord(writer, EmfPlusFillPath, batchBrushId,
-                    BitConverter.GetBytes((uint)batchPathId));
+                if (PlainDual)
+                {
+                    // the flags hold the id of the path, the data the id of the brush
+                    WriteEmfPlusRecord(writer, EmfPlusFillPath, batchPathId, BitConverter.GetBytes((uint)batchBrushId));
+                }
+                else
+                {
+                    WriteEmfPlusRecord(writer, EmfPlusFillPath, batchBrushId, BitConverter.GetBytes((uint)batchPathId));
+                }
                 WriteEmfPlusWorldTransform(writer, 1f, 0f, 0f, 1f, 0f, 0f);
                 _records.Add(new EMR_COMMENT
                 {
                     CommentData = EmfPlusCommentWriter.CreateComment(
                         commentWriter => commentWriter.Write(stream.ToArray())),
                 });
-                WriteEmfPlusRecord(EmfPlusGetDc, 0);
+                GetDcAfterDrawing();
                 return true;
             }
 
             byte fallbackBrushId = GetOrCreateEmfPlusBrush(brush);
             byte fallbackPathId = GetOrCreateEmfPlusPath(path, fillMode);
-            WriteEmfPlusRecord(EmfPlusFillPath, fallbackBrushId,
-                BitConverter.GetBytes((uint)fallbackPathId));
-            WriteEmfPlusRecord(EmfPlusGetDc, 0);
+            if (PlainDual)
+            {
+                // the flags hold the id of the path, the data the id of the brush
+                WriteEmfPlusRecord(EmfPlusFillPath, fallbackPathId, BitConverter.GetBytes((uint)fallbackBrushId));
+            }
+            else
+            {
+                WriteEmfPlusRecord(EmfPlusFillPath, fallbackBrushId, BitConverter.GetBytes((uint)fallbackPathId));
+            }
+            GetDcAfterDrawing();
             return true;
         }
 
@@ -300,7 +331,7 @@ namespace DRIT.Drawing.Vector.Emf
             if (!CanEmitEmfPlus) return false;
 
             WriteEmfPlusRecord(EmfPlusClear, 0, BitConverter.GetBytes(ToArgb(color)));
-            WriteEmfPlusRecord(EmfPlusGetDc, 0);
+            GetDcAfterDrawing();
             return true;
         }
 
@@ -314,6 +345,19 @@ namespace DRIT.Drawing.Vector.Emf
                     new PointF(destRect.Right, destRect.Top),
                     new PointF(destRect.Left, destRect.Bottom),
                 }, srcRect, srcUnit, attr);
+        }
+
+        // A "dual" metafile that is a plain one (the logical coordinates are the pixels) holds every drawing twice, as EMF+ records and as classic records, and a reader plays one of the two. The
+        // GetDC record that follows the EMF+ record in the Excel-compatible form (the logical coordinates are scaled) makes GDI+ play the classic copy as well, which is what that form is for; here it
+        // would draw everything twice.
+        private bool PlainDual => CanEmitEmfPlus && _logicalCoordinateScale == 1f;
+
+        private void GetDcAfterDrawing()
+        {
+            if (!PlainDual)
+            {
+                WriteEmfPlusRecord(EmfPlusGetDc, 0);
+            }
         }
 
         public void EmitEmfPlusGetDc()
@@ -334,7 +378,7 @@ namespace DRIT.Drawing.Vector.Emf
             byte imageId = GetOrCreateEmfPlusImage(bitmap);
             using var stream = new System.IO.MemoryStream();
             using var writer = new System.IO.BinaryWriter(stream);
-            writer.Write(uint.MaxValue);
+            writer.Write(uint.MaxValue); // no image attributes
             writer.Write((uint)ToEmfPlusUnit(srcUnit));
             WriteRectangle(writer, srcRect);
             writer.Write((uint)destPoints.Length);
@@ -393,9 +437,12 @@ namespace DRIT.Drawing.Vector.Emf
             WriteRectangle(writer, layoutRect);
             writer.Write(System.Text.Encoding.Unicode.GetBytes(text + "\0"));
             WriteEmfPlusRecord(EmfPlusDrawString, (ushort)(fontId | flags), stream.ToArray());
-            WriteEmfPlusRecord(EmfPlusGetDc, 0);
+            GetDcAfterDrawing();
             return true;
         }
+
+        /// <summary>True when EMF+ records are written next to the classic ones.</summary>
+        public bool EmitsEmfPlus => CanEmitEmfPlus;
 
         public void SetClipRect(RectangleF rect, CombineMode combineMode)
         {
@@ -481,6 +528,8 @@ namespace DRIT.Drawing.Vector.Emf
 
         public void ResetClip()
         {
+            // classic: RGN_COPY without a region sets the default clip (the whole surface)
+            _records.Add(new EMR_EXTSELECTCLIPRGN { RegionMode = (uint)RegionMode.RGN_COPY });
             if (!CanEmitEmfPlus) return;
             WriteEmfPlusRecord(EmfPlusResetClip, 0);
         }
@@ -498,7 +547,7 @@ namespace DRIT.Drawing.Vector.Emf
 
         public void SetWorldTransform(Matrix matrix)
         {
-            if (_logicalCoordinateScale == 1f) return;
+            if (!CanEmitEmfPlus) return;
 
             var elements = matrix.Elements;
             using var stream = new System.IO.MemoryStream();
@@ -575,15 +624,16 @@ namespace DRIT.Drawing.Vector.Emf
         private static ushort ToEmfPlusInterpolationMode(InterpolationMode value)
             => value switch
             {
-                InterpolationMode.Default => 1,
-                InterpolationMode.Low => 2,
-                InterpolationMode.High => 3,
-                InterpolationMode.Bilinear => 4,
-                InterpolationMode.Bicubic => 5,
-                InterpolationMode.NearestNeighbor => 6,
-                InterpolationMode.HighQualityBilinear => 7,
-                InterpolationMode.HighQualityBicubic => 8,
-                _ => 1,
+                // the values of the EMF+ InterpolationMode enumeration, which are those of the GDI+ one (GDI+ itself writes 5 for NearestNeighbor and 7 for HighQualityBicubic)
+                InterpolationMode.Default => 0,
+                InterpolationMode.Low => 1,
+                InterpolationMode.High => 2,
+                InterpolationMode.Bilinear => 3,
+                InterpolationMode.Bicubic => 4,
+                InterpolationMode.NearestNeighbor => 5,
+                InterpolationMode.HighQualityBilinear => 6,
+                InterpolationMode.HighQualityBicubic => 7,
+                _ => 0,
             };
 
         private static ushort ToEmfPlusPixelOffsetMode(PixelOffsetMode value)
@@ -702,7 +752,7 @@ namespace DRIT.Drawing.Vector.Emf
 
             id = AllocateEmfPlusObjectId();
             byte[] payload = solidBrush != null
-                ? CreateBrushPayload(solidBrush.Color)
+                ? CreateBrushPayload(solidBrush.Color, PlainDual)
                 : brush is LinearGradientBrush linearBrush
                 ? CreateLinearGradientBrushPayload(linearBrush)
                 : brush is PathGradientBrush pathBrush
@@ -845,7 +895,7 @@ namespace DRIT.Drawing.Vector.Emf
             => pen != null && pen.PenType == PenType.SolidColor
             && pen.StartCap != LineCap.Custom && pen.EndCap != LineCap.Custom
             && pen.LineJoin != (LineJoin)255
-            && pen.Alignment == PenAlignment.Center && pen.CompoundArray == null
+            && pen.Alignment == PenAlignment.Center && pen.CompoundArray.Length == 0
             && pen.CustomStartCap == null && pen.CustomEndCap == null
             && (pen.DashStyle != DashStyle.Custom ||
                 (pen.DashPattern != null && pen.DashPattern.Length > 0))
@@ -911,11 +961,11 @@ namespace DRIT.Drawing.Vector.Emf
             return stream.ToArray();
         }
 
-        private static byte[] CreateBrushPayload(Color color)
+        private static byte[] CreateBrushPayload(Color color, bool versioned)
         {
             using var stream = new System.IO.MemoryStream();
             using var writer = new System.IO.BinaryWriter(stream);
-            writer.Write((uint)0);
+            writer.Write(versioned ? 0xDBC01002u : 0u);
             writer.Write((uint)0);
             writer.Write(ToArgb(color));
             return stream.ToArray();
@@ -937,19 +987,35 @@ namespace DRIT.Drawing.Vector.Emf
         {
             using var stream = new System.IO.MemoryStream();
             using var writer = new System.IO.BinaryWriter(stream);
+            // The gradient of a brush runs along the width of a rectangle (the colour depends on x only), and a transformation puts the rectangle where the gradient is: a rectangle that starts at
+            // the first point and is as long as the way to the second, turned to point at it. A horizontal gradient needs no transformation.
+            PointF start = brush.Point1, end = brush.Point2;
+            double dx = end.X - start.X, dy = end.Y - start.Y;
+            float length = (float)Math.Max(Math.Sqrt(dx * dx + dy * dy), 1e-3);
+            bool horizontal = dy == 0 && dx > 0;
             writer.Write(0xDBC01002u);
             writer.Write((uint)4);
-            writer.Write((uint)0);
+            writer.Write(horizontal ? 0u : 2u);          // BrushDataTransform
             writer.Write((uint)brush.WrapMode);
-            writer.Write(brush.Point1.X);
-            writer.Write(brush.Point1.Y);
-            writer.Write(brush.Point2.X);
-            writer.Write(brush.Point2.Y);
+            writer.Write(horizontal ? start.X : 0f);
+            writer.Write(horizontal ? start.Y : 0f);
+            writer.Write(length);
+            writer.Write(length);
             Color[] colors = brush.LinearColors;
             writer.Write(ToArgb(colors[0]));
             writer.Write(ToArgb(colors[1]));
             writer.Write(ToArgb(colors[0]));
             writer.Write(ToArgb(colors[1]));
+            if (!horizontal)
+            {
+                writer.Write((float)(dx / length));
+                writer.Write((float)(dy / length));
+                writer.Write((float)(-dy / length));
+                writer.Write((float)(dx / length));
+                writer.Write(start.X);
+                writer.Write(start.Y);
+            }
+
             return stream.ToArray();
         }
 
@@ -1029,10 +1095,13 @@ namespace DRIT.Drawing.Vector.Emf
             using var stream = new System.IO.MemoryStream();
             using var writer = new System.IO.BinaryWriter(stream);
             writer.Write(0xDBC01002u);
-            writer.Write(node is OpRegionNode ? 2u : 0u);
+            writer.Write((uint)(CountRegionNodes(node) - 1)); // the number of nodes below the first
             WriteRegionNode(writer, node);
             return stream.ToArray();
         }
+
+        private static int CountRegionNodes(RegionNode node)
+            => node is OpRegionNode operation ? 1 + CountRegionNodes(operation.Left) + CountRegionNodes(operation.Right) : 1;
 
         private static void WriteRegionNode(System.IO.BinaryWriter writer, RegionNode node)
         {
@@ -1060,8 +1129,10 @@ namespace DRIT.Drawing.Vector.Emf
 
             if (node is LeafPathNode path)
             {
+                var pathData = CreatePathPayload(path.Path, path.Path.FillMode);
                 writer.Write(0x10000001u);
-                writer.Write(CreatePathPayload(path.Path, path.Path.FillMode));
+                writer.Write((uint)pathData.Length); // RegionNodePathLength, then the path
+                writer.Write(pathData);
                 return;
             }
 
@@ -1086,6 +1157,7 @@ namespace DRIT.Drawing.Vector.Emf
 
             using var stream = new System.IO.MemoryStream();
             using var writer = new System.IO.BinaryWriter(stream);
+            // [version][image type 1 = bitmap][width][height][stride][pixel format][bitmap data type 1 = compressed (PNG)][data]; the size and format of a compressed bitmap are those of the PNG
             writer.Write(0xDBC01002u);
             writer.Write((uint)1);
             writer.Write((uint)0);
@@ -1277,7 +1349,10 @@ namespace DRIT.Drawing.Vector.Emf
                 Math.Round(pen.Width * (coordinateScale != 1f
                     ? coordinateScale * 600.0 / 72.0
                     : 1.0)));
-            if (coordinateScale != 1f || dashed)
+            // CreatePen makes round ends and joins; a pen of any width that asks for other ends or joins must be a geometric pen
+            bool needsGeometric = pen.Width > 1.5f &&
+                (pen.StartCap != LineCap.Round || pen.EndCap != LineCap.Round || (pen.LineJoin != LineJoin.Round));
+            if (coordinateScale != 1f || dashed || needsGeometric)
             {
                 _records.Add(new EMR_EXTCREATEPEN
                 {
@@ -1310,7 +1385,15 @@ namespace DRIT.Drawing.Vector.Emf
         private static uint ToClassicPenStyle(Pen pen, uint baseStyle)
         {
             uint style = baseStyle | 0x00010000;
-            if (pen.StartCap == LineCap.Square && pen.EndCap == LineCap.Square)
+            if (pen.DashStyle != DashStyle.Solid)
+            {
+                // the dashes have the ends that DashCap says (a GDI pen has one end style for the line ends and the dashes alike)
+                if (pen.DashCap == DashCap.Round)
+                    style |= 0x00000000;
+                else
+                    style |= 0x00000200;
+            }
+            else if (pen.StartCap == LineCap.Square && pen.EndCap == LineCap.Square)
                 style |= 0x00000100;
             else if (pen.StartCap != LineCap.Round || pen.EndCap != LineCap.Round)
                 style |= 0x00000200;
@@ -1357,7 +1440,7 @@ namespace DRIT.Drawing.Vector.Emf
                 ? sb.Color
                 : hatchBrush?.ForegroundColor ?? Color.Black;
             bool sampledFallback = fallbackBounds.HasValue &&
-                (brush is LinearGradientBrush || brush is PathGradientBrush ||
+                (brush is LinearGradientBrush || brush is PathGradientBrush || brush is RadialGradientBrush ||
                  brush is TextureBrush textureValue &&
                  (textureValue.WrapMode == WrapMode.Clamp || !textureValue.Transform.IsIdentity));
             var key = hatchBrush == null
@@ -1372,6 +1455,9 @@ namespace DRIT.Drawing.Vector.Emf
                         sampledFallback && fallbackBounds.HasValue ? FormatBounds(fallbackBounds.Value) : string.Empty)
                     : brush is PathGradientBrush pathGradient
                     ? (object)("path-gradient", CreatePathGradientKey(pathGradient),
+                        sampledFallback && fallbackBounds.HasValue ? FormatBounds(fallbackBounds.Value) : string.Empty)
+                    : brush is RadialGradientBrush radialGradient
+                    ? (object)("radial-gradient", radialGradient.CacheKey(),
                         sampledFallback && fallbackBounds.HasValue ? FormatBounds(fallbackBounds.Value) : string.Empty)
                     : (object)("brush", color)
                 : ("hatch", color, hatchBrush.HatchStyle, hatchBrush.BackgroundColor);
@@ -1409,6 +1495,21 @@ namespace DRIT.Drawing.Vector.Emf
                 return handle;
             }
 
+            if (hatchBrush != null && NeedsPatternForHatch(hatchBrush))
+            {
+                // GDI has six hatches: the others are an 8 x 8 pattern of pixels
+                var (hatchBmi, hatchBits) = CreateHatchDib(hatchBrush);
+                _records.Add(new EMR_CREATEDIBPATTERNBRUSHPT
+                {
+                    IhBrush = handle,
+                    Usage = DIBColors.DibRgbColors,
+                    Bmi = hatchBmi,
+                    Bits = hatchBits,
+                });
+                _objectTable[key] = handle;
+                return handle;
+            }
+
             var createBrush = new EMR_CREATEBRUSHINDIRECT
             {
                 IhBrush = handle,
@@ -1429,7 +1530,7 @@ namespace DRIT.Drawing.Vector.Emf
         private uint GetOrCreateFont(Text.Font font)
         {
             if (font == null) return 0;
-            var key = ("font", font.Name, font.Size, font.Style);
+            var key = ("font", font.Name, font.Size, font.Style, font.Unit);
             if (_objectTable.TryGetValue(key, out uint handle))
                 return handle;
 
@@ -1440,7 +1541,8 @@ namespace DRIT.Drawing.Vector.Emf
                 IhFont = handle,
                 Font = new Metafile.Wmf.Objects.Font
                 {
-                    Height = (short)-Math.Max(1, Math.Round(font.Size * _dpiY / 72f)),
+                    // the em in logical units: a size in points is that many 1/72 inch of the device, a size in pixels (or any other unit) is the same length of the world, which the world transform scales
+                    Height = (short)-Math.Min(short.MaxValue, Math.Max(1, Math.Round(Text.TextLayoutEngine.FontSizeToPixels(font.Size, font.Unit, _dpiY)))),
                     Width = 0,
                     Escapement = 0,
                     Orientation = 0,
@@ -1501,7 +1603,7 @@ namespace DRIT.Drawing.Vector.Emf
                 }
             }
             if (fallbackBounds.HasValue &&
-                (brush is LinearGradientBrush || brush is PathGradientBrush ||
+                (brush is LinearGradientBrush || brush is PathGradientBrush || brush is RadialGradientBrush ||
                  brush is TextureBrush))
             {
                 RectangleF bounds = fallbackBounds.Value;
@@ -1539,6 +1641,7 @@ namespace DRIT.Drawing.Vector.Emf
         public void SaveDC()
         {
             _records.Add(new EMR_SAVEDC());
+            SaveSelected();
             if (!CanEmitEmfPlus) return;
 
             uint stackIndex = _nextEmfPlusStackIndex++;
@@ -1549,6 +1652,7 @@ namespace DRIT.Drawing.Vector.Emf
         public void RestoreDC()
         {
             _records.Add(new EMR_RESTOREDC { SavedDC = -1 });
+            RestoreSelected();
             if (!CanEmitEmfPlus || _emfPlusStateStack.Count == 0) return;
 
             uint stackIndex = _emfPlusStateStack.Pop();
@@ -1558,6 +1662,7 @@ namespace DRIT.Drawing.Vector.Emf
         public void BeginContainer()
         {
             _records.Add(new EMR_SAVEDC());
+            SaveSelected();
             if (CanEmitEmfPlus)
                 WriteEmfPlusRecord(EmfPlusBeginContainerNoParams, 0,
                     BitConverter.GetBytes(0u));
@@ -1566,6 +1671,7 @@ namespace DRIT.Drawing.Vector.Emf
         public void BeginContainer(RectangleF destination, RectangleF source, GraphicsUnit unit)
         {
             _records.Add(new EMR_SAVEDC());
+            SaveSelected();
             if (!CanEmitEmfPlus) return;
 
             using var stream = new System.IO.MemoryStream();
@@ -1579,6 +1685,7 @@ namespace DRIT.Drawing.Vector.Emf
         public void EndContainer()
         {
             _records.Add(new EMR_RESTOREDC { SavedDC = -1 });
+            RestoreSelected();
             if (CanEmitEmfPlus)
                 WriteEmfPlusRecord(EmfPlusEndContainer, 0, BitConverter.GetBytes(0u));
         }
@@ -2064,6 +2171,71 @@ namespace DRIT.Drawing.Vector.Emf
             });
         }
 
+        /// <summary>
+        /// An image with its alpha: an EMR_ALPHABLEND record (a source-over blend of a premultiplied 32 bit DIB with per-pixel alpha), which GDI consumers composite over
+        /// what is below. <see cref="StretchDIBits"/> cannot do that: it flattens the image over white.
+        /// </summary>
+        public void AlphaBlend(RectangleF destRect, Bitmap bitmap)
+        {
+            int width = bitmap.Width;
+            int height = bitmap.Height;
+            int stride = width * 4;
+            var bmi = new byte[40];
+            BitConverter.GetBytes((uint)40).CopyTo(bmi, 0);
+            BitConverter.GetBytes(width).CopyTo(bmi, 4);
+            BitConverter.GetBytes(height).CopyTo(bmi, 8);
+            BitConverter.GetBytes((ushort)1).CopyTo(bmi, 12);
+            BitConverter.GetBytes((ushort)32).CopyTo(bmi, 14);
+            BitConverter.GetBytes((uint)(stride * height)).CopyTo(bmi, 20);
+
+            var bits = new byte[stride * height];
+            var rect = new Rectangle(0, 0, width, height);
+            var data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var row = new byte[stride];
+                for (int y = 0; y < height; y++)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, stride);
+                    int target = (height - 1 - y) * stride;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int alpha = row[x * 4 + 3];
+                        bits[target + x * 4] = (byte)((row[x * 4] * alpha + 127) / 255);
+                        bits[target + x * 4 + 1] = (byte)((row[x * 4 + 1] * alpha + 127) / 255);
+                        bits[target + x * 4 + 2] = (byte)((row[x * 4 + 2] * alpha + 127) / 255);
+                        bits[target + x * 4 + 3] = (byte)alpha;
+                    }
+                }
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+
+            _records.Add(new EMR_ALPHABLEND
+            {
+                Bounds = ToRectL(destRect),
+                XDest = (int)Math.Floor(destRect.X),
+                YDest = (int)Math.Floor(destRect.Y),
+                CxDest = (int)destRect.Width,
+                CyDest = (int)destRect.Height,
+                XFormSrc = new XForm { M11 = 1f, M22 = 1f }, // the identity: a zero transform draws nothing
+                BlendOperation = 0x01FF0000u, // AC_SRC_OVER, no flags, constant alpha 255, AC_SRC_ALPHA
+                XSrc = 0,
+                YSrc = 0,
+                CxSrc = width,
+                CySrc = height,
+                UsageSrc = DIBColors.DibRgbColors,
+                OffBmiSrc = 0,
+                CbBmiSrc = (uint)bmi.Length,
+                OffBitsSrc = 0,
+                CbBitsSrc = (uint)bits.Length,
+                BmiSrc = bmi,
+                BitsSrc = bits,
+            });
+        }
+
         private void SetBackgroundMode(BackgroundMode mode)
         {
             if (_currentBackgroundMode == mode)
@@ -2183,6 +2355,15 @@ namespace DRIT.Drawing.Vector.Emf
                 Bottom = (int)Math.Round(r.Bottom),
             };
 
+        // a hatch that GDI has no brush for and that has no transparent parts (a pattern brush has no alpha): it is written as the pattern of its pixels
+        private static bool NeedsPatternForHatch(HatchBrush brush)
+            => !IsGdiHatch(brush.HatchStyle) && brush.ForegroundColor.A == 255 && brush.BackgroundColor.A == 255;
+
+        internal static bool IsGdiHatch(Drawing2D.HatchStyle style)
+            => style == Drawing2D.HatchStyle.Horizontal || style == Drawing2D.HatchStyle.Vertical
+            || style == Drawing2D.HatchStyle.ForwardDiagonal || style == Drawing2D.HatchStyle.BackwardDiagonal
+            || style == Drawing2D.HatchStyle.Cross || style == Drawing2D.HatchStyle.DiagonalCross;
+
         private static WmfHatchStyle ToWmfHatchStyle(Drawing2D.HatchStyle hatchStyle)
             => hatchStyle switch
             {
@@ -2269,7 +2450,7 @@ namespace DRIT.Drawing.Vector.Emf
             for (int x = 0; x < width; x++)
             {
                 var color = HatchRenderer.Sample(brush, x, y);
-                int offset = y * stride + x * 4;
+                int offset = (height - 1 - y) * stride + x * 4; // a DIB with a positive height starts with the bottom row
                 bits[offset] = color.B;
                 bits[offset + 1] = color.G;
                 bits[offset + 2] = color.R;

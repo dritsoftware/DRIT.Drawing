@@ -12,7 +12,7 @@ namespace DRIT.Drawing.Drawing2D
     /// A <see cref="Matrix"/> can be used to transform coordinates when drawing with <see cref="Graphics"/>.
     /// It supports translation, scaling, rotation, and shearing operations.
     /// </remarks>
-    public sealed class Matrix : IDisposable
+    public sealed partial class Matrix : IDisposable
     {
         // Index: 0=M11, 1=M12, 2=M21, 3=M22, 4=DX, 5=DY
         private float[] _elements;
@@ -188,12 +188,12 @@ namespace DRIT.Drawing.Drawing2D
         /// <summary>
         /// Inverts this matrix.
         /// </summary>
-        /// <exception cref="InvalidOperationException">Thrown when the matrix is not invertible.</exception>
+        /// <exception cref="ArgumentException">Thrown when the matrix is not invertible (as System.Drawing does).</exception>
         public void Invert()
         {
             float det = _elements[0] * _elements[3] - _elements[1] * _elements[2];
-            if (det == 0f)
-                throw new InvalidOperationException("Matrix is not invertible.");
+            if (det == 0f || float.IsNaN(det) || float.IsInfinity(det))
+                throw new ArgumentException("Matrix is not invertible.");
             float invDet = 1f / det;
             float m11 =  _elements[3] * invDet;
             float m12 = -_elements[1] * invDet;
@@ -234,9 +234,10 @@ namespace DRIT.Drawing.Drawing2D
             for (int i = 0; i < pts.Length; i++)
             {
                 float x = pts[i].X, y = pts[i].Y;
+                // GDI+ rounds the transformed value half up (floor(v + 0.5)), not half to even.
                 pts[i] = new Point(
-                    (int)Math.Round(x * m11 + y * m21 + dx),
-                    (int)Math.Round(x * m12 + y * m22 + dy));
+                    (int)Math.Floor(x * m11 + y * m21 + dx + 0.5f),
+                    (int)Math.Floor(x * m12 + y * m22 + dy + 0.5f));
             }
         }
 
@@ -253,6 +254,59 @@ namespace DRIT.Drawing.Drawing2D
             {
                 float x = pts[i].X, y = pts[i].Y;
                 pts[i] = new PointF(x * m11 + y * m21, x * m12 + y * m22);
+            }
+        }
+
+        /// <summary>
+        /// Transforms an array of integer vectors by this matrix, ignoring the translation components. Same as <see cref="VectorTransformPoints(Point[])"/>.
+        /// </summary>
+        /// <param name="pts">The array of vectors to transform.</param>
+        public void TransformVectors(Point[] pts) => VectorTransformPoints(pts);
+
+        /// <summary>
+        /// Transforms an array of integer vectors by this matrix, ignoring the translation components. Results are rounded half up, as in <see cref="TransformPoints(Point[])"/>.
+        /// </summary>
+        /// <param name="pts">The array of vectors to transform.</param>
+        public void VectorTransformPoints(Point[] pts)
+        {
+            if (pts == null) throw new ArgumentNullException(nameof(pts));
+            float m11 = _elements[0], m12 = _elements[1];
+            float m21 = _elements[2], m22 = _elements[3];
+            for (int i = 0; i < pts.Length; i++)
+            {
+                float x = pts[i].X, y = pts[i].Y;
+                pts[i] = new Point(
+                    (int)Math.Floor(x * m11 + y * m21 + 0.5f),
+                    (int)Math.Floor(x * m12 + y * m22 + 0.5f));
+            }
+        }
+
+        /// <summary>
+        /// Determines whether an object is a <see cref="Matrix"/> with the same six elements.
+        /// </summary>
+        public override bool Equals(object? obj)
+        {
+            if (!(obj is Matrix other))
+                return false;
+            for (int i = 0; i < 6; i++)
+            {
+                if (_elements[i] != other._elements[i])
+                    return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns a hash code over the six elements. It changes when the matrix is changed.
+        /// </summary>
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int h = 17;
+                for (int i = 0; i < 6; i++)
+                    h = h * 397 ^ _elements[i].GetHashCode();
+                return h;
             }
         }
 

@@ -62,10 +62,10 @@ namespace DRIT.Drawing.Text
             float fallbackWidth = emPixels * TextLayoutEngine.DefaultCharWidthFactor;
 
             float textWidth = 0f;
-            foreach (char c in text)
+            for (int ti = 0; ti < text.Length; ti++)
             {
-                textWidth += TextLayoutEngine.GetCharAdvance(
-                    c, textWidth, fontFace, emScale, fallbackWidth,
+                textWidth += TextLayoutEngine.GetAdvanceAt(
+                    text, ti, textWidth, fontFace, emScale, fallbackWidth,
                     firstTabOffset, tabStops, emPixels);
             }
 
@@ -93,8 +93,9 @@ namespace DRIT.Drawing.Text
             using var m = new Matrix();
             float currentDist = start;
 
-            foreach (char c in text)
+            for (int ci = 0; ci < text.Length; ci++)
             {
+                char c = text[ci];
                 // Tab / CR / LF: advance width only, no glyph.
                 if (c == '\t' || c == '\r' || c == '\n')
                 {
@@ -104,15 +105,17 @@ namespace DRIT.Drawing.Text
                     continue;
                 }
 
-                float adv = TextLayoutEngine.GetCharAdvance(
-                    c, currentDist - start, fontFace, emScale, fallbackWidth,
+                float adv = TextLayoutEngine.GetAdvanceAt(
+                    text, ci, currentDist - start, fontFace, emScale, fallbackWidth,
                     firstTabOffset, tabStops, emPixels);
+                if (TextLayoutEngine.IsClusterTail(text, ci, fontFace) || TextLayoutEngine.IsZeroWidth(c) || TextLayoutEngine.IsTagCharacter(TextLayoutEngine.CodePointAt(text, ci)))
+                    continue;
 
                 // Overflow check.
                 if (currentDist > arc.TotalLength && options.Overflow == TextOnPathOverflow.Stop)
                     break;
 
-                var gid = fontFace.Encoding.DecodeToGid(c);
+                var gid = TextLayoutEngine.GlyphAt(text, ci, fontFace, TextLayoutEngine.CodePointAt(text, ci));
                 if (gid != null)
                 {
                     bool ok = arc.GetPointAt(currentDist, out PointF pos, out float angle);
@@ -123,17 +126,25 @@ namespace DRIT.Drawing.Text
                         float perpX = (float)Math.Sin(rad) * options.PerpendicularOffset;
                         float perpY = -(float)Math.Cos(rad) * options.PerpendicularOffset;
 
-                        // Render glyph at local origin (0,0), baseline on X axis.
-                        using var glyphPath = rasterizer.RenderGlyph(
-                            renderer, gid, emScale, 0f, 0f);
-                        if (glyphPath.PointCount > 0)
+                        // Render glyph at local origin (0,0), baseline on X axis; the glyphs of an arranged emoji sequence at their offsets.
+                        var sequenceRun = TextLayoutEngine.RunAt(text, ci, fontFace);
+                        int pieces = sequenceRun != null ? sequenceRun.Glyphs.Length : 1;
+                        for (int piece = 0; piece < pieces; piece++)
                         {
-                            // Matrix = R * T  (rotate around glyph origin, then translate).
-                            m.Reset();
-                            m.Translate(pos.X + perpX, pos.Y + perpY, MatrixOrder.Append);
-                            m.Rotate(angle, MatrixOrder.Prepend);
-                            glyphPath.Transform(m);
-                            result.AddPath(glyphPath, false);
+                            var pieceId = sequenceRun != null ? new DRIT.Drawing.Font.Glyphs.GlyphUInt32Id((uint)sequenceRun.Glyphs[piece]) : gid;
+                            using var glyphPath = rasterizer.RenderGlyph(
+                                renderer, pieceId, emScale,
+                                sequenceRun != null ? sequenceRun.X[piece] * emScale : 0f,
+                                sequenceRun != null ? -sequenceRun.Y[piece] * emScale : 0f);
+                            if (glyphPath.PointCount > 0)
+                            {
+                                // Matrix = R * T  (rotate around glyph origin, then translate).
+                                m.Reset();
+                                m.Translate(pos.X + perpX, pos.Y + perpY, MatrixOrder.Append);
+                                m.Rotate(angle, MatrixOrder.Prepend);
+                                glyphPath.Transform(m);
+                                result.AppendPath(glyphPath, false);
+                            }
                         }
                     }
                 }

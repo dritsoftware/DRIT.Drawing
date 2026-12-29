@@ -62,9 +62,10 @@ namespace DRIT.Drawing.Vector.Svg
                 // Skip ')'
                 if (i < len && transform[i] == ')') i++;
 
-                // Apply transform (Append = SVG left-multiply, so T1 then T2 gives T1*T2)
+                // transform="T1 T2" is the product T1 * T2: a point goes through T2 first, so each
+                // later function is applied to the point before the ones already collected (Prepend)
                 Matrix m = CreateTransform(name, args);
-                result.Multiply(m, MatrixOrder.Append);
+                result.Multiply(m, MatrixOrder.Prepend);
                 m.Dispose();
             }
 

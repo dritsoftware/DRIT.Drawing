@@ -46,10 +46,42 @@ namespace DRIT.Drawing.Pens
         /// </summary>
         public LineCap   BaseCap    { get; set; }
 
+        private LineCap _strokeStartCap = LineCap.Flat;
+        private LineCap _strokeEndCap = LineCap.Flat;
+
+        /// <summary>
+        /// Sets the caps used at the start and end of the lines that make up the stroke of this custom cap.
+        /// The values are stored and returned by <see cref="GetStrokeCaps"/>; the cap renderer outlines the stroke path with a thin pen and does not use them.
+        /// </summary>
+        /// <param name="startCap">The cap at the start of each line: <see cref="LineCap.Flat"/>, <see cref="LineCap.Square"/>, <see cref="LineCap.Round"/> or <see cref="LineCap.Triangle"/>.</param>
+        /// <param name="endCap">The cap at the end of each line, from the same four.</param>
+        /// <exception cref="ArgumentException">A cap is none of those four.</exception>
+        public void SetStrokeCaps(LineCap startCap, LineCap endCap)
+        {
+            CheckDisposed();
+            if (!IsStrokeCap(startCap) || !IsStrokeCap(endCap))
+                throw new ArgumentException("Parameter is not valid.");
+            _strokeStartCap = startCap;
+            _strokeEndCap = endCap;
+        }
+
+        /// <summary>
+        /// Gets the caps used at the start and end of the lines that make up the stroke of this custom cap (both <see cref="LineCap.Flat"/> by default).
+        /// </summary>
+        public void GetStrokeCaps(out LineCap startCap, out LineCap endCap)
+        {
+            CheckDisposed();
+            startCap = _strokeStartCap;
+            endCap = _strokeEndCap;
+        }
+
+        private static bool IsStrokeCap(LineCap cap)
+            => cap == LineCap.Flat || cap == LineCap.Square || cap == LineCap.Round || cap == LineCap.Triangle;
+
         /// <summary>
         /// Gets or sets the stroke join style.
         /// </summary>
-        public LineJoin  StrokeJoin { get; set; } = LineJoin.Round;
+        public LineJoin  StrokeJoin { get; set; } = LineJoin.Miter;
 
         /// <summary>
         /// Gets or sets the inset from the end of the line.
@@ -75,6 +107,8 @@ namespace DRIT.Drawing.Pens
             {
                 StrokeJoin = StrokeJoin,
                 WidthScale = WidthScale,
+                _strokeStartCap = _strokeStartCap,
+                _strokeEndCap = _strokeEndCap,
             };
         }
 

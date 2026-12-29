@@ -6,17 +6,20 @@ namespace DRIT.Drawing.Pens
     /// Provides a set of predefined <see cref="Pen"/> objects representing all <see cref="KnownColor"/> colors.
     /// </summary>
     /// <remarks>
-    /// Each property returns a cached <see cref="Pen"/> with a width of 1.
+    /// Each property returns a cached, read-only <see cref="Pen"/> (<see cref="Pen.IsReadOnly"/>) with a width of 1; it may be shared by any number of threads, setting a property throws and disposing it does nothing.
     /// These pens are commonly used for drawing shapes and lines.
     /// </remarks>
     public static class Pens
     {
-        private static readonly Pen?[] s_pens = new Pen?[141];
+        private static readonly Pen?[] s_pens = new Pen?[149];
 
         private static Pen Get(KnownColor kc)
         {
             int idx = (int)kc - 27; // KnownColor.Transparent == 27
-            return s_pens[idx] ??= new Pen(Color.FromKnownColor(kc), 1f);
+            Pen? existing = System.Threading.Volatile.Read(ref s_pens[idx]);
+            if (existing != null) return existing;
+            Pen created = new Pen(Color.FromKnownColor(kc), 1f).AsReadOnly();
+            return System.Threading.Interlocked.CompareExchange(ref s_pens[idx], created, null) ?? created;
         }
 
         /// <summary>
@@ -723,5 +726,10 @@ namespace DRIT.Drawing.Pens
         /// Gets a <see cref="Pen"/> with <see cref="KnownColor.YellowGreen"/> color.
         /// </summary>
         public static Pen YellowGreen         => Get(KnownColor.YellowGreen);
+
+        /// <summary>
+        /// Gets a <see cref="Pen"/> with <see cref="KnownColor.RebeccaPurple"/> color.
+        /// </summary>
+        public static Pen RebeccaPurple       => Get(KnownColor.RebeccaPurple);
     }
 }

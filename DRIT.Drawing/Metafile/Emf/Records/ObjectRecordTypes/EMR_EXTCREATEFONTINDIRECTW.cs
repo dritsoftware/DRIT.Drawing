@@ -26,7 +26,8 @@ namespace DRIT.Drawing.Metafile.Emf.Records.ObjectRecordTypes
         public override void Read(BinaryReader reader)
         {
             IhFont = reader.ReadUInt32();
-            if (Header.Size < 332)
+            // the object is a LOGFONTW (92 bytes: 32-bit fields, a face name of 32 UTF-16 characters), which older metafiles hold as it is, or an extended one (LOGFONTEXDV, 332 bytes) that starts with the same
+            if (Header.Size < 104)
             {
                 Font.Read(reader);
                 return;
@@ -46,6 +47,11 @@ namespace DRIT.Drawing.Metafile.Emf.Records.ObjectRecordTypes
             reader.ReadByte();
             Font.PitchAndFamily = reader.ReadByte();
             Font.Facename = ReadFixedUnicode(reader, 32);
+            if (Header.Size < 332)
+            {
+                return;
+            }
+
             ReadFixedUnicode(reader, 64);
             ReadFixedUnicode(reader, 32);
             reader.ReadBytes(24);

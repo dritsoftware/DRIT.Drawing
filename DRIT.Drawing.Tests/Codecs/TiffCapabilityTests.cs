@@ -9,8 +9,8 @@ using static DRIT.Drawing.Tests.Codecs.CodecTestBuilders;
 namespace DRIT.Drawing.Tests.Codecs;
 
 /// <summary>
-/// The TIFF decoder understands uncompressed 8-bit RGB/RGBA strips. Everything else must be refused with a
-/// precise exception instead of being decoded as garbage, and malformed offsets must never index out of range.
+/// The TIFF decoder refuses what it cannot interpret with a precise exception instead of decoding garbage, and malformed
+/// offsets never index out of range. (What it decodes is checked against libtiff and tifffile in TiffOracleTests.)
 /// </summary>
 [TestClass]
 public sealed class TiffCapabilityTests
@@ -169,32 +169,75 @@ public sealed class TiffCapabilityTests
         byte[] pixels = Gradient(4, 4, 3);
         byte[] baseline = BuildTiff(4, 4, 3, pixels);
 
-        byte[] compressed = (byte[])baseline.Clone(); SetEntry(compressed, 259, 3, 1, 5);
-        AssertThrows<NotSupportedException>(compressed, "LZW compression");
+        byte[] unknownCompression = (byte[])baseline.Clone(); SetEntry(unknownCompression, 259, 3, 1, 99);
+        AssertThrows<NotSupportedException>(unknownCompression, "compression 99");
 
-        byte[] cmyk = (byte[])baseline.Clone(); SetEntry(cmyk, 262, 3, 1, 5);
-        AssertThrows<NotSupportedException>(cmyk, "CMYK photometric");
-
-        byte[] grey = (byte[])baseline.Clone(); SetEntry(grey, 262, 3, 1, 1);
-        AssertThrows<NotSupportedException>(grey, "grey photometric");
-
-        byte[] planar = (byte[])baseline.Clone(); SetEntry(planar, 284, 3, 1, 2);
-        AssertThrows<NotSupportedException>(planar, "planar configuration");
+        // Old-style JPEG is read (see TiffYCbCrTests) when the table tags are there; without them it is refused.
+        byte[] oldJpeg = (byte[])baseline.Clone(); SetEntry(oldJpeg, 259, 3, 1, 6);
+        AssertThrows<NotSupportedException>(oldJpeg, "old-style JPEG without table tags");
 
         byte[] floats = (byte[])baseline.Clone(); SetEntry(floats, 339, 3, 1, 3);
         AssertThrows<NotSupportedException>(floats, "floating-point samples");
 
-        byte[] tiled = (byte[])baseline.Clone(); RenameEntry(tiled, 278, 324);
-        AssertThrows<NotSupportedException>(tiled, "tiles");
+        byte[] lab = (byte[])baseline.Clone(); SetEntry(lab, 262, 3, 1, 8);
+        AssertThrows<NotSupportedException>(lab, "CIE L*a*b* photometric");
 
-        byte[] oneSample = (byte[])baseline.Clone(); SetEntry(oneSample, 277, 3, 1, 1);
-        AssertThrows<NotSupportedException>(oneSample, "one sample per pixel");
+        // YCbCr in the byte compressions is read (see TiffYCbCrTests); with a predictor it is refused.
+        byte[] ycbcr = (byte[])baseline.Clone(); SetEntry(ycbcr, 262, 3, 1, 6); RenameEntry(ycbcr, 296, 317); SetEntry(ycbcr, 317, 3, 1, 2);
+        AssertThrows<NotSupportedException>(ycbcr, "YCbCr with a predictor");
 
-        // 16-bit samples: BitsPerSample = {16,16,16} (the array lives right after the IFD).
+        byte[] floatPredictor = (byte[])baseline.Clone(); RenameEntry(floatPredictor, 296, 317); SetEntry(floatPredictor, 317, 3, 1, 3);
+        AssertThrows<InvalidDataException>(floatPredictor, "floating-point predictor on unsigned samples");
+
+        // 20-bit samples: BitsPerSample = {20,20,20} (the array lives right after the IFD). 1-16, 24, 32 and 64 bits decode.
         byte[] deep = (byte[])baseline.Clone();
         int bpsOff = 8 + 2 + 12 * 14 + 4;
-        for (int i = 0; i < 3; i++) BitConverter.GetBytes((ushort)16).CopyTo(deep, bpsOff + i * 2);
-        AssertThrows<NotSupportedException>(deep, "16-bit samples");
+        for (int i = 0; i < 3; i++) BitConverter.GetBytes((ushort)20).CopyTo(deep, bpsOff + i * 2);
+        AssertThrows<NotSupportedException>(deep, "20-bit samples");
+
+        byte[] mixed = (byte[])baseline.Clone();
+        BitConverter.GetBytes((ushort)16).CopyTo(mixed, bpsOff + 2);
+        AssertThrows<NotSupportedException>(mixed, "samples of different sizes");
+    }
+
+    [TestMethod]
+    public void Tiff_LayoutsThatContradictTheData_ThrowInvalidData()
+    {
+        byte[] pixels = Gradient(4, 4, 3);
+        byte[] baseline = BuildTiff(4, 4, 3, pixels);
+
+        byte[] notLzw = (byte[])baseline.Clone(); SetEntry(notLzw, 259, 3, 1, 5);
+        AssertThrows<InvalidDataException>(notLzw, "raw pixels declared as LZW");
+
+        byte[] cmyk = (byte[])baseline.Clone(); SetEntry(cmyk, 262, 3, 1, 5);
+        AssertThrows<InvalidDataException>(cmyk, "CMYK with three samples");
+
+        byte[] oneSample = (byte[])baseline.Clone(); SetEntry(oneSample, 277, 3, 1, 1);
+        AssertThrows<InvalidDataException>(oneSample, "RGB with one sample per pixel");
+
+        byte[] tiled = (byte[])baseline.Clone(); RenameEntry(tiled, 278, 324);
+        AssertThrows<InvalidDataException>(tiled, "tile offsets without a tile size");
+
+        byte[] palette = (byte[])baseline.Clone(); SetEntry(palette, 262, 3, 1, 3);
+        AssertThrows<InvalidDataException>(palette, "palette without a ColorMap");
+
+        byte[] ccitt = (byte[])baseline.Clone(); SetEntry(ccitt, 259, 3, 1, 4);
+        AssertThrows<InvalidDataException>(ccitt, "Group 4 on 8-bit RGB");
+    }
+
+    [TestMethod]
+    public void Tiff_GreyWithExtraSamples_ReadsTheFirstSample()
+    {
+        // BlackIsZero with three samples per pixel: one grey sample and two extra samples that are not alpha.
+        byte[] pixels = Gradient(4, 4, 3);
+        byte[] grey = BuildTiff(4, 4, 3, pixels);
+        SetEntry(grey, 262, 3, 1, 1);
+        using Bitmap decoded = Decode(grey);
+        Color c = decoded.GetPixel(1, 2);
+        int o = (2 * 4 + 1) * 3;
+        Assert.AreEqual(pixels[o], c.R);
+        Assert.AreEqual(pixels[o], c.G);
+        Assert.AreEqual(255, c.A);
     }
 
     // ── Malformed files fail as InvalidDataException ─────────────────────────
@@ -217,8 +260,10 @@ public sealed class TiffCapabilityTests
         byte[] outsideStrip = (byte[])baseline.Clone(); SetEntry(outsideStrip, 273, 4, 1, 1_000_000);
         AssertThrows<InvalidDataException>(outsideStrip, "strip beyond the file");
 
+        // a strip that holds less than the image needs: the rows that are there are read and the rest is black, with a warning
         byte[] shortStrip = (byte[])baseline.Clone(); SetEntry(shortStrip, 279, 4, 1, 10);
-        AssertThrows<InvalidDataException>(shortStrip, "strip shorter than the image");
+        using (Bitmap partial = Decode(shortStrip))
+            Assert.IsTrue(partial.DecodeWarnings.Count > 0, "strip shorter than the image");
 
         byte[] hugeStripCount = (byte[])baseline.Clone(); SetEntry(hugeStripCount, 273, 4, 0x7FFFFFFF, 100);
         AssertThrows<InvalidDataException>(hugeStripCount, "billions of strips");
@@ -236,11 +281,22 @@ public sealed class TiffCapabilityTests
         {
             byte[] truncated = new byte[length];
             Buffer.BlockCopy(baseline, 0, truncated, 0, length);
+            // a strict load refuses every cut
             Exception? failure = null;
-            try { using Bitmap _ = Decode(truncated); }
+            try { using Bitmap _ = Decode(truncated, strict: true); }
             catch (Exception ex) { failure = ex; }
             Assert.IsNotNull(failure, $"truncated to {length}");
             Assert.IsInstanceOfType(failure, typeof(InvalidDataException), $"truncated to {length}: {failure}");
+
+            // by default a cut that leaves the directory and some of the pixels gives a picture that says it is incomplete
+            try
+            {
+                using Bitmap partial = Decode(truncated);
+                Assert.IsTrue(partial.DecodeWarnings.Count > 0, $"truncated to {length}");
+            }
+            catch (InvalidDataException)
+            {
+            }
         }
     }
 

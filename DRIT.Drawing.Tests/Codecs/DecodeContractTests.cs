@@ -142,7 +142,7 @@ public sealed class DecodeContractTests
                 try
                 {
                     using var stream = new MemoryStream(bytes);
-                    using Bitmap _ = new Bitmap(stream);
+                    using Bitmap _ = new Bitmap(stream, ImageDecodeLimits.Default);
                 }
                 catch (Exception ex) when (ex is InvalidDataException || ex is NotSupportedException)
                 {

@@ -118,7 +118,8 @@ namespace DRIT.Drawing.Tests
             Assert.IsTrue(wAA > wA, "Width of 'AA' should be larger than 'A'.");
 
             float ratio = wAA / wA;
-            Assert.IsTrue(ratio >= 1.7f && ratio <= 2.3f, $"Unexpected width ratio for AA/A: {ratio:0.00}");
+            // the default format adds em/3 of padding to every measurement, which pulls the ratio below 2 (System.Drawing does the same)
+            Assert.IsTrue(ratio >= 1.5f && ratio <= 2.3f, $"Unexpected width ratio for AA/A: {ratio:0.00}");
 
             // Smoke-check drawing path in integration suite.
             g.DrawString("A", font, brush, 10f, 10f);

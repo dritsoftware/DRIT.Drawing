@@ -1,12 +1,13 @@
-﻿namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
+namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
 {
-    /// <summary>
-    ///     The META_REALIZEPALETTE record maps entries from the logical palette that is defined in the playback device context to the system palette.
-    /// </summary>
-    /// <remarks>
-    ///     2.3.5.8 META_REALIZEPALETTE Record
-    /// </remarks>
-    internal class META_REALIZEPALETTE  :Record
+    using DRIT.Drawing.Metafile.Wmf.Enumerations;
+
+    /// <summary>Maps the entries of the current logical palette to the system palette (MS-WMF 2.3.5.8). It has no parameters.</summary>
+    internal class META_REALIZEPALETTE : Record
     {
+        public META_REALIZEPALETTE()
+        {
+            Header.RecordFunction = RecordType.META_REALIZEPALETTE;
+        }
     }
 }

@@ -18,7 +18,7 @@ namespace DRIT.Drawing.Pens
         /// <param name="height">The height of the arrow cap.</param>
         /// <param name="isFilled">If <c>true</c>, the arrow cap is filled; otherwise, it is outlined.</param>
         public AdjustableArrowCap(float width, float height, bool isFilled = true)
-            : base(null, null, LineCap.Flat, 0f)
+            : base(null, null, LineCap.Triangle, 0f)
         {
             Width  = width;
             Height = height;

@@ -55,7 +55,7 @@ namespace DRIT.Drawing.Metafile.Wmf.Objects
             Count = reader.ReadUInt16();
             Top = reader.ReadUInt16();
             Bottom = reader.ReadUInt16();
-            ScanLines = new ScanLine[Count];
+            ScanLines = new ScanLine[Count / 2]; // Count is the number of X coordinates (two for each span), as GDI writes it
             for (int i = 0; i < ScanLines.Length; i++)
             {
                 ScanLines[i].Left = reader.ReadUInt16();

@@ -24,14 +24,23 @@ namespace DRIT.Drawing.Imaging
         /// <summary>
         /// Initializes a new <see cref="ColorMatrix"/> from a 2D float array.
         /// </summary>
-        /// <param name="newColorMatrix">The matrix values.</param>
+        /// <param name="newColorMatrix">The matrix values: five rows of five values.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="newColorMatrix"/> or one of its rows is null.</exception>
+        /// <exception cref="ArgumentException">There are not exactly five rows of five values.</exception>
         public ColorMatrix(float[][] newColorMatrix)
         {
             if (newColorMatrix == null) throw new ArgumentNullException(nameof(newColorMatrix));
+            if (newColorMatrix.Length != 5)
+                throw new ArgumentException("A color matrix has five rows.", nameof(newColorMatrix));
             _m = new float[5, 5];
-            for (int r = 0; r < 5 && r < newColorMatrix.Length; r++)
-                for (int c = 0; c < 5 && c < newColorMatrix[r].Length; c++)
+            for (int r = 0; r < 5; r++)
+            {
+                if (newColorMatrix[r] == null) throw new ArgumentNullException(nameof(newColorMatrix));
+                if (newColorMatrix[r].Length != 5)
+                    throw new ArgumentException("Every row of a color matrix has five values.", nameof(newColorMatrix));
+                for (int c = 0; c < 5; c++)
                     _m[r, c] = newColorMatrix[r][c];
+            }
         }
 
         /// <summary>

@@ -1,6 +1,6 @@
 using System;
 using System.IO;
-using System.IO.Compression;
+using DRIT.Drawing.Codecs.Deflate;
 
 namespace DRIT.Drawing.Codecs
 {
@@ -43,7 +43,7 @@ namespace DRIT.Drawing.Codecs
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Zlib helpers (wrap DeflateStream, add 2-byte header and Adler-32 tail)
+    // Zlib helpers (the managed Inflater and Deflater, with the 2-byte header and the Adler-32 tail)
     // ─────────────────────────────────────────────────────────────────────────
     internal static class ZlibHelper
     {
@@ -68,24 +68,8 @@ namespace DRIT.Drawing.Codecs
             if ((flg & 0x20) != 0)
                 throw new InvalidDataException("Zlib preset dictionaries are not valid in PNG data.");
 
-            int deflateLength = zlibData.Length - 6;
-            using var input = new MemoryStream(zlibData, 2, deflateLength);
-            using var ds = new DeflateStream(input, CompressionMode.Decompress);
-            using var output = new MemoryStream((int)Math.Min(maxOutputBytes, 1 << 20));
-            var buffer = new byte[81920];
-            long total = 0;
-            while (true)
-            {
-                int read = ds.Read(buffer, 0, buffer.Length);
-                if (read <= 0)
-                    break;
-                total += read;
-                if (total > maxOutputBytes)
-                    throw new InvalidDataException("Zlib data inflates to more than the size declared by the image header.");
-                output.Write(buffer, 0, read);
-            }
+            byte[] result = Inflater.Inflate(zlibData, 2, zlibData.Length - 6, maxOutputBytes);
 
-            byte[] result = output.ToArray();
             uint expected = BinaryBE.ReadUInt32(zlibData, zlibData.Length - 4);
             if (expected != ComputeAdler32(result, 0, result.Length))
                 throw new InvalidDataException("Zlib Adler-32 checksum mismatch.");
@@ -93,28 +77,68 @@ namespace DRIT.Drawing.Codecs
         }
 
         /// <summary>
-        /// Compress <paramref name="data"/> into a zlib-framed deflate block.
+        /// Compress <paramref name="data"/> into a zlib-framed deflate block with the managed <see cref="Deflater"/>. The bytes depend
+        /// only on the data and the level, not on the runtime.
         /// </summary>
-        public static byte[] Compress(byte[] data)
+        /// <param name="level">0 (stored) to 9 (the most effort); 6 is zlib's default.</param>
+        /// <param name="filtered">zlib's Z_FILTERED strategy, see <see cref="Deflater.Deflate"/>.</param>
+        public static byte[] Compress(byte[] data, int level = 6, bool filtered = false) => Compress(data, 0, data.Length, level, filtered);
+
+        /// <summary>Compresses a part of an array; see <see cref="Compress(byte[], int)"/>.</summary>
+        public static byte[] Compress(byte[] data, int offset, int count, int level = 6, bool filtered = false)
         {
-            using var output = new MemoryStream();
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            byte[] deflated = Deflater.Deflate(data, offset, count, level, filtered);
 
-            // zlib header: CMF = 0x78 (deflate, window 32 K), FLG = 0x9C (default, no dict)
-            // 0x789C is divisible by 31, as required by the spec.
-            output.WriteByte(0x78);
-            output.WriteByte(0x9C);
-
-            using (var ds = new DeflateStream(output, CompressionMode.Compress, leaveOpen: true))
-                ds.Write(data, 0, data.Length);
+            var result = new byte[deflated.Length + 6];
+            // zlib header: CMF = 0x78 (deflate, window 32 K) and a FLG that names the effort and makes the pair a multiple of 31
+            result[0] = 0x78;
+            result[1] = level < 2 ? (byte)0x01 : level < 6 ? (byte)0x5E : level == 6 ? (byte)0x9C : (byte)0xDA;
+            Buffer.BlockCopy(deflated, 0, result, 2, deflated.Length);
 
             // Adler-32 checksum of original data, big-endian
-            uint adler = ComputeAdler32(data, 0, data.Length);
-            output.WriteByte((byte)(adler >> 24));
-            output.WriteByte((byte)(adler >> 16));
-            output.WriteByte((byte)(adler >>  8));
-            output.WriteByte((byte) adler);
+            BinaryBE.WriteUInt32(result, result.Length - 4, ComputeAdler32(data, offset, count));
+            return result;
+        }
 
-            return output.ToArray();
+        /// <summary>
+        /// Decompress gzip data (RFC 1952: header, deflate data, CRC-32 and size), refusing more than <paramref name="maxOutputBytes"/>
+        /// of output. Only the first member is read.
+        /// </summary>
+        /// <exception cref="InvalidDataException">The data is not valid gzip, or its checksum or size is wrong.</exception>
+        public static byte[] Gunzip(byte[] data, long maxOutputBytes)
+        {
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            if (data.Length < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8)
+                throw new InvalidDataException("The data is not gzip.");
+            int flags = data[3];
+            if ((flags & 0xE0) != 0)
+                throw new InvalidDataException("The gzip header uses reserved flags.");
+            int at = 10;
+            if ((flags & 4) != 0)
+            {
+                if (at + 2 > data.Length) throw new InvalidDataException("The gzip header is cut short.");
+                at += 2 + (data[at] | (data[at + 1] << 8));
+            }
+            for (int bit = 8; bit <= 16; bit <<= 1)
+            {
+                if ((flags & bit) == 0)
+                    continue;
+                while (at < data.Length && data[at] != 0)
+                    at++;
+                at++;
+            }
+            if ((flags & 2) != 0)
+                at += 2;
+            if (at > data.Length - 8)
+                throw new InvalidDataException("The gzip header is cut short.");
+
+            byte[] result = Inflater.Inflate(data, at, data.Length - 8 - at, maxOutputBytes);
+            uint crc = (uint)(data[data.Length - 8] | (data[data.Length - 7] << 8) | (data[data.Length - 6] << 16) | (data[data.Length - 5] << 24));
+            uint size = (uint)(data[data.Length - 4] | (data[data.Length - 3] << 8) | (data[data.Length - 2] << 16) | (data[data.Length - 1] << 24));
+            if (size != (uint)result.Length || crc != Crc32.Compute(result, 0, result.Length))
+                throw new InvalidDataException("The gzip checksum or size does not match.");
+            return result;
         }
 
         internal static uint ComputeAdler32(byte[] data, int offset, int length)

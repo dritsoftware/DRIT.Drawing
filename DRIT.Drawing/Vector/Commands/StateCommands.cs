@@ -130,9 +130,9 @@ namespace DRIT.Drawing.Vector.Commands
 
     /// <summary>
     /// Saves the current graphics state. The <see cref="GraphicsState"/> token
-    /// is produced by the target at replay time and stored in
-    /// <see cref="LastToken"/> so the paired <see cref="RestoreStateCommand"/>
-    /// can use it. This supports sequential multi-replay.
+    /// is produced by the target at replay time and kept by the replay (not by the command),
+    /// so the paired <see cref="RestoreStateCommand"/> of the same replay can use it and
+    /// replays do not disturb each other.
     /// </summary>
     public sealed class SaveStateCommand : DrawingCommand
     {
@@ -143,14 +143,13 @@ namespace DRIT.Drawing.Vector.Commands
         {
         }
 
-        /// <summary>
-        /// Gets or sets the state token produced during the most recent replay.
-        /// </summary>
-        internal GraphicsState? LastToken { get; set; }
-
         /// <inheritdoc/>
         internal override void Replay(IDrawingContext ctx)
-            => LastToken = ctx.Save();
+            => ctx.Save(); // a save on its own: nothing can restore it (a replay with a state pairs the two)
+
+        /// <inheritdoc/>
+        internal override void Replay(IDrawingContext ctx, ReplayState state)
+            => state.Tokens[this] = ctx.Save();
 
         /// <inheritdoc/>
         public override DrawingCommand Clone()
@@ -181,7 +180,16 @@ namespace DRIT.Drawing.Vector.Commands
 
         /// <inheritdoc/>
         internal override void Replay(IDrawingContext ctx)
-            => ctx.Restore(_save.LastToken!);
+            => throw new System.InvalidOperationException("A restore needs the replay that its save belongs to.");
+
+        /// <inheritdoc/>
+        internal override void Replay(IDrawingContext ctx, ReplayState state)
+        {
+            if (state.Tokens.TryGetValue(_save, out var token))
+            {
+                ctx.Restore(token);
+            }
+        }
 
         /// <inheritdoc/>
         public override DrawingCommand Clone()

@@ -10,8 +10,8 @@ namespace DRIT.Drawing.Tests.Drawing2D
         public void Blend_DefaultConstructor()
         {
             var bl = new Blend();
-            Assert.AreEqual(0, bl.Factors.Length);
-            Assert.AreEqual(0, bl.Positions.Length);
+            Assert.AreEqual(1, bl.Factors.Length, "one element, as in System.Drawing");
+            Assert.AreEqual(1, bl.Positions.Length);
         }
 
         [TestMethod]

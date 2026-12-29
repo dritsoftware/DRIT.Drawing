@@ -30,12 +30,25 @@ namespace DRIT.Drawing.Metafile.Wmf.Records.StateRecordTypes
         /// </summary>
         public ushort Left;
 
+        public META_EXCLUDECLIPRECT()
+        {
+            Header.RecordFunction = Enumerations.RecordType.META_EXCLUDECLIPRECT;
+        }
+
         public override void Read(BinaryReader reader)
         {
             this.Bottom = reader.ReadUInt16();
             this.Right = reader.ReadUInt16();
             this.Top = reader.ReadUInt16();
             this.Left = reader.ReadUInt16();
+        }
+
+        public override void Write(BinaryWriter writer)
+        {
+            writer.Write(Bottom);
+            writer.Write(Right);
+            writer.Write(Top);
+            writer.Write(Left);
         }
     }
 }

@@ -6,6 +6,7 @@ using DRIT.Drawing.Geometry;
 using DRIT.Drawing.Metafile.Emf.Records.DrawingRecordTypes;
 using DRIT.Drawing.Metafile.Emf.Records.StateRecordTypes;
 using DRIT.Drawing.Rendering;
+using DRIT.Drawing.Rendering.Gdi;
 using EmfRecords = DRIT.Drawing.Metafile.Emf.Records;
 using WmfRecords = DRIT.Drawing.Metafile.Wmf.Records;
 
@@ -91,8 +92,87 @@ namespace DRIT.Drawing.Imaging
         /// <returns>The rendered bitmap.</returns>
         public Bitmap ToBitmap() => RenderToBitmap();
 
+        /// <summary>
+        /// A placeable header whose frame is less than two points across is a placeholder (a unit square at 1440 units to the inch, as some producers write): the
+        /// records state the real window. Office takes the picture from them; GDI takes the header at its word.
+        /// </summary>
+        internal bool HasPlaceholderPlaceableHeader
+        {
+            get
+            {
+                var header = _document.PlaceableHeader;
+                if (_document.Format != Drawing.Metafile.MetafileFormat.Wmf || header == null || header.Inch == 0) return false;
+                var box = header.BoundingBox;
+                double widthPt = Math.Abs(box.Right - box.Left) * 72.0 / header.Inch, heightPt = Math.Abs(box.Bottom - box.Top) * 72.0 / header.Inch;
+                return widthPt < 2 || heightPt < 2;
+            }
+        }
+
+        /// <summary>The picture in the logical units that the player takes as its frame; with <paramref name="windowFromRecords"/> a placeholder header is replaced by the window of the records.</summary>
+        internal Rectangle PictureBounds(bool windowFromRecords)
+            => windowFromRecords && HasPlaceholderPlaceableHeader ? ComputeWmfBounds(_document.WmfRecords) : _logicalBounds;
+
+        /// <summary>The size of the picture at its own size, in pixels of 96 to the inch: the frame of an EMF, the placeable box over its units per inch, the window of a headerless WMF.</summary>
+        internal SizeF NativeSize(Rectangle bounds)
+        {
+            if (_document.Format == Drawing.Metafile.MetafileFormat.Wmf)
+            {
+                var header = _document.PlaceableHeader;
+                if (header != null && header.Inch > 0 && bounds == _logicalBounds)
+                    return new SizeF((float)(bounds.Width * 96.0 / header.Inch), (float)(bounds.Height * 96.0 / header.Inch));
+                return new SizeF(bounds.Width, bounds.Height);
+            }
+
+            foreach (var record in _document.EmfRecords)
+            {
+                if (record is EMR_HEADER emfHeader)
+                {
+                    var h = emfHeader.HeaderObject;
+                    if (h.Frame.Right > h.Frame.Left && h.Frame.Bottom > h.Frame.Top)
+                        return new SizeF((float)((h.Frame.Right - h.Frame.Left) / 100.0 / 25.4 * 96.0), (float)((h.Frame.Bottom - h.Frame.Top) / 100.0 / 25.4 * 96.0));
+                    break;
+                }
+            }
+
+            return new SizeF(bounds.Width, bounds.Height);
+        }
+
         internal Bitmap RenderToBitmap()
             => RenderToBitmap(Width, Height);
+
+        /// <summary>
+        /// Plays the records onto a context, over <paramref name="dest"/> in the coordinates of the context, without a pixel detour: a raster surface draws
+        /// at its own resolution, a recording surface keeps vector commands. Nothing outside <paramref name="dest"/> is touched.
+        /// </summary>
+        internal void PlayInto(IDrawingContext ctx, RectangleF dest, PlaybackOptions? options = null, PlaybackLog? log = null, Rectangle? bounds = null)
+        {
+            Rectangle picture = bounds ?? _logicalBounds;
+            options ??= new PlaybackOptions();
+            log ??= new PlaybackLog();
+            GraphicsState state = ctx.Save();
+            try
+            {
+                ctx.IntersectClip(dest);
+                switch (_document.Format)
+                {
+                    case Drawing.Metafile.MetafileFormat.Wmf:
+                        WmfPlayer.Play(_document, ctx, picture, options, log, dest, false);
+                        break;
+
+                    case Drawing.Metafile.MetafileFormat.Emf:
+                    case Drawing.Metafile.MetafileFormat.EmfPlus:
+                        EmfPlayer.Play(_document, ctx, picture, options, log, dest, false);
+                        break;
+
+                    default:
+                        throw new NotSupportedException("Unsupported metafile format.");
+                }
+            }
+            finally
+            {
+                ctx.Restore(state);
+            }
+        }
 
         internal Bitmap RenderToBitmap(int width, int height)
         {
@@ -198,8 +278,24 @@ namespace DRIT.Drawing.Imaging
 
             EmfType emfType = DetermineEmfType(document);
             bool isWmf = document.Format == Drawing.Metafile.MetafileFormat.Wmf;
-            bool isEmf = document.Format == Drawing.Metafile.MetafileFormat.Emf;
             bool isEmfPlus = document.Format == Drawing.Metafile.MetafileFormat.EmfPlus || document.EmbeddedEmfPlusRecords.Count > 0;
+            bool isEmf = document.Format == Drawing.Metafile.MetafileFormat.Emf && !isEmfPlus;
+            bool isPlaceable = isWmf && document.PlaceableHeader != null;
+            bool isDisplay = false;
+            if (isEmfPlus)
+            {
+                var plusRecords = document.Format == Drawing.Metafile.MetafileFormat.EmfPlus || document.EmbeddedEmfPlusRecords.Count == 0
+                    ? document.EmfPlusRecords
+                    : document.EmbeddedEmfPlusRecords[0];
+                foreach (var record in plusRecords)
+                {
+                    if (record is Drawing.Metafile.EmfPlus.Records.EmfPlusHeaderRecord plusHeader)
+                    {
+                        isDisplay = (plusHeader.EmfPlusFlags & Drawing.Metafile.EmfPlus.Enumerations.EmfPlusHeaderFlags.Display) != 0;
+                        break;
+                    }
+                }
+            }
 
             var header = new MetafileHeader(
                 bounds,
@@ -209,7 +305,11 @@ namespace DRIT.Drawing.Imaging
                 emfType,
                 isWmf,
                 isEmf,
-                isEmfPlus);
+                isEmfPlus,
+                isPlaceable,
+                isDisplay,
+                rawBytes.Length,
+                isWmf ? 0x300 : 0x10000);
 
             return (rawBytes, document, bounds, rawFormat, header);
         }
@@ -245,7 +345,19 @@ namespace DRIT.Drawing.Imaging
                     {
                         if (record is EMR_HEADER header)
                         {
-                            var b = header.HeaderObject.Bounds;
+                            // the picture is the frame of the header (in 0.01 mm), in the units of the reference device; the bounds are only the ink
+                            var h = header.HeaderObject;
+                            if (h.Frame.Right > h.Frame.Left && h.Frame.Bottom > h.Frame.Top
+                                && h.Device.cx > 0 && h.Device.cy > 0 && h.Millimeters.cx > 0 && h.Millimeters.cy > 0)
+                            {
+                                double perMmX = (double)h.Device.cx / h.Millimeters.cx, perMmY = (double)h.Device.cy / h.Millimeters.cy;
+                                double left = h.Frame.Left / 100.0 * perMmX, top = h.Frame.Top / 100.0 * perMmY;
+                                double right = h.Frame.Right / 100.0 * perMmX, bottom = h.Frame.Bottom / 100.0 * perMmY;
+                                if (right - left < 20000 && bottom - top < 20000)
+                                    return NormalizeBounds((int)Math.Round(left), (int)Math.Round(top), (int)Math.Round(right), (int)Math.Round(bottom));
+                            }
+
+                            var b = h.Bounds;
                             return NormalizeBounds(b.Left, b.Top, b.Right, b.Bottom);
                         }
                     }
@@ -260,6 +372,20 @@ namespace DRIT.Drawing.Imaging
 
         private static Rectangle ComputeWmfBounds(IReadOnlyList<WmfRecords.Record> records)
         {
+            // a file without a placeable header states its picture frame as the window
+            int orgX = 0, orgY = 0;
+            foreach (var record in records)
+            {
+                if (record is WmfRecords.StateRecordTypes.META_SETWINDOWORG org)
+                {
+                    orgX = org.X; orgY = org.Y;
+                }
+                else if (record is WmfRecords.StateRecordTypes.META_SETWINDOWEXT ext && ext.X != 0 && ext.Y != 0)
+                {
+                    return NormalizeBounds(orgX, orgY, orgX + ext.X, orgY + ext.Y);
+                }
+            }
+
             bool hasAny = false;
             int minX = 0;
             int minY = 0;

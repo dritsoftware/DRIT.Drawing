@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using DRIT.Drawing.Enums;
 using DRIT.Drawing.Imaging;
 
 namespace DRIT.Drawing.Codecs
@@ -18,6 +19,7 @@ namespace DRIT.Drawing.Codecs
             new TiffCodec(),
             new IcoCodec(),
             new EmfCodec(),
+            new JpegXrCodec(),
         };
 
         // ─── Decode ──────────────────────────────────────────────────────────────
@@ -27,6 +29,17 @@ namespace DRIT.Drawing.Codecs
             if (stream == null) throw new ArgumentNullException(nameof(stream));
             using (CodecValidation.Scope(limits))
                 return DecodeWithCurrentLimits(stream);
+        }
+
+        public static Bitmap Decode(Stream stream, ImageDecodeLimits? limits, ImageLoadOptions options, out ReducedDecode? reduced)
+        {
+            if (stream == null) throw new ArgumentNullException(nameof(stream));
+            using (CodecValidation.Scope(limits))
+            {
+                reduced = CodecValidation.ReducedSizeScope(options, out var scope);
+                using (scope)
+                    return DecodeWithCurrentLimits(stream);
+            }
         }
 
         private static Bitmap DecodeWithCurrentLimits(Stream stream)
@@ -107,7 +120,43 @@ namespace DRIT.Drawing.Codecs
             var codec = FindEncoder(format);
             if (codec == null)
                 throw new NotSupportedException($"No encoder found for format {format?.Name}.");
-            codec.Encode(bmp, stream, parameters);
+            bmp.EndTiffSession(); // any other save ends a multi-frame save in progress
+            bmp.SetEncodeWarnings(null);
+
+            RotateFlipType? transformation = TransformationOf(parameters);
+            if (transformation == null)
+            {
+                codec.Encode(bmp, stream, parameters);
+                return;
+            }
+
+            // Encoder.Transformation: the pixels are rotated or flipped first (a copy, the bitmap is not changed) and then encoded as usual, in any format.
+            using (var turned = (Bitmap)bmp.Clone())
+            {
+                turned.RotateFlip(transformation.Value);
+                codec.Encode(turned, stream, parameters);
+                bmp.SetEncodeWarnings(turned.EncodeWarnings);
+            }
+        }
+
+        private static RotateFlipType? TransformationOf(EncoderParameters? parameters)
+        {
+            if (parameters == null) return null;
+            foreach (EncoderParameter p in parameters.Param)
+            {
+                if (p == null || p.Encoder != Encoder.Transformation.Guid) continue;
+                switch ((EncoderValue)p._valueLong)
+                {
+                    case EncoderValue.TransformRotate90: return RotateFlipType.Rotate90FlipNone;
+                    case EncoderValue.TransformRotate180: return RotateFlipType.Rotate180FlipNone;
+                    case EncoderValue.TransformRotate270: return RotateFlipType.Rotate270FlipNone;
+                    case EncoderValue.TransformFlipHorizontal: return RotateFlipType.RotateNoneFlipX;
+                    case EncoderValue.TransformFlipVertical: return RotateFlipType.RotateNoneFlipY;
+                    default: throw new ArgumentException("Encoder.Transformation takes TransformRotate90, TransformRotate180, TransformRotate270, TransformFlipHorizontal or TransformFlipVertical.", nameof(parameters));
+                }
+            }
+
+            return null;
         }
 
         private static IImageCodec? FindEncoder(ImageFormat? format)

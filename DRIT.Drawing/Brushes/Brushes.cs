@@ -6,17 +6,20 @@ namespace DRIT.Drawing.Brushes
     /// Provides a set of predefined <see cref="SolidBrush"/> objects representing all <see cref="KnownColor"/> colors.
     /// </summary>
     /// <remarks>
-    /// Each property returns a cached <see cref="SolidBrush"/> for efficient reuse.
+    /// Each property returns a cached, read-only <see cref="SolidBrush"/> (<see cref="SolidBrush.IsReadOnly"/>) for efficient reuse; it may be shared by any number of threads, setting its color throws and disposing it does nothing.
     /// These brushes are commonly used for filling shapes and backgrounds.
     /// </remarks>
     public static class Brushes
     {
-        private static readonly SolidBrush?[] s_brushes = new SolidBrush?[141];
+        private static readonly SolidBrush?[] s_brushes = new SolidBrush?[149];
 
         private static SolidBrush Get(KnownColor kc)
         {
             int idx = (int)kc - 27; // KnownColor.Transparent == 27
-            return s_brushes[idx] ??= new SolidBrush(Color.FromKnownColor(kc));
+            SolidBrush? existing = System.Threading.Volatile.Read(ref s_brushes[idx]);
+            if (existing != null) return existing;
+            SolidBrush created = new SolidBrush(Color.FromKnownColor(kc)).AsReadOnly();
+            return System.Threading.Interlocked.CompareExchange(ref s_brushes[idx], created, null) ?? created;
         }
 
         /// <summary>
@@ -723,5 +726,10 @@ namespace DRIT.Drawing.Brushes
         /// Gets a <see cref="SolidBrush"/> with <see cref="KnownColor.YellowGreen"/> color.
         /// </summary>
         public static SolidBrush YellowGreen         => Get(KnownColor.YellowGreen);
+
+        /// <summary>
+        /// Gets a <see cref="SolidBrush"/> with <see cref="KnownColor.RebeccaPurple"/> color.
+        /// </summary>
+        public static SolidBrush RebeccaPurple       => Get(KnownColor.RebeccaPurple);
     }
 }
